@@ -11,7 +11,10 @@ The C65 ROM (911119) is not part of this repository: --rom FILE or $C65_ROM.
 Environment: EMU_REC=0 runs without the RAM expansion ($D0A0 reads $FF, $40xxxx mirrors bank 0/1);
 EMU_PROF=LABEL counts the cycles spent inside the routine at LABEL (shown by idle and stats);
 EMU_TRACE=LABEL,... prints a line at each pass of these labels;
-EMU_BOOK=0 gives a modem without a phone book (AT&Z commands answer ERROR).
+EMU_BOOK=0 gives a modem without a phone book (AT&Z commands answer ERROR);
+EMU_GUARD=C700-C800 (the default; 0 = off) reports CPU or DMA writes there from outside menu.asm, and
+any DMA or DAT write below line 199 of the picture; at each pass of main_loop the clip and rectangle
+stacks must be empty and the clip inside the screen (CHECK lines).
 script steps (run in order):
   frames:N            run N frames
   shot:NAME           write DIR/NAME.png
@@ -25,6 +28,7 @@ script steps (run in order):
   sh:COMMAND          start COMMAND in the background (e.g. tools/probe.py as a second user)
   colours:X0,Y0,X1,Y1 count the pixels of each colour in the rectangle (x1, y1 exclusive)
   touch:PATH          create the file PATH (a trigger for probe.py's waitfile step)
+  rxhold:1 / rxhold:0 hold the server's bytes back / let them come (several replies in one burst)
   waitrx:MAX          run frames until the server sends something (at most MAX frames)
   pokesym:LABEL,V     a byte at a label of build/meganet.sym
   stats               print the frames, cycles and DMA work since the last stats/idle
@@ -47,6 +51,8 @@ CYC_BYTE = 3546895 // 1920          # 19200 baud 8N1
 
 # key name -> (column, row) of the C65 matrix
 WATCH = int(os.environ.get('EMU_WATCH', '-1'), 16)
+_g = os.environ.get('EMU_GUARD', 'C700-C800')
+GUARD = (0, 0) if _g == '0' else tuple(int(x, 16) for x in _g.split('-'))
 MATRIX = {}
 _rows = [
     ['DEL', 'RET', 'RIGHT', 'F7', 'F1', 'F3', 'F5', 'DOWN'],
@@ -100,6 +106,7 @@ class Emu:
         self.rxq = bytearray()
         self.rx_next = 0
         self.rx_full = None
+        self.rx_hold = False                # rxhold:1 holds the server's bytes back (a burst after rxhold:0)
         self.urien = 0
         self.d701 = self.d702 = 0
         self.dma_bytes = 0
@@ -112,6 +119,9 @@ class Emu:
         self.modem = Modem(self)
         self.mem = Mem(self)
         self.sym = {}
+        self.guard_ok = self.guard_end = 0
+        self.chk_at, self.chk_sp, self.chk_last = None, (0, 0), None
+        self.guard_seen = {}
 
     # memory
     def phys(self, a):
@@ -139,6 +149,8 @@ class Emu:
             return self.io_write(a, v)
         if p < 0x20000:
             if p == WATCH: print('write $%05X = %02X at PC $%04X' % (p, v, self.pc))
+            if GUARD[0] <= p < GUARD[1] and not self.guard_ok <= self.pc < self.guard_end:
+                self.guard_hit('CPU', p, v)
             self.ram[p] = v
 
     def dat_addr(self, n):
@@ -179,6 +191,8 @@ class Emu:
                 for c in range(cols):
                     last = c == cols - 1
                     da = eff(dst, dmode)
+                    if dmode == 3 and (dst & 0xFFFF) >> 7 >= 200:   # an XY write below the screen
+                        self.guard_hit('DMA XY line %d' % ((dst & 0xFFFF) >> 7), da, 0)
                     if op == 3: v = src & 0xFF
                     elif op == 0: v = self.dget(eff(src, smode))
                     else: raise Exception('dma op %d not modelled' % op)
@@ -200,7 +214,26 @@ class Emu:
 
     def dput(self, a, v):
         if self.rec is not None and a >= 0x400000: self.rec[a & 0xFFFFF] = v
-        elif a < 0x20000 or a >= 0x100000: self.ram[a & 0x1FFFF] = v
+        elif a < 0x20000 or a >= 0x100000:
+            if GUARD[0] <= (a & 0x1FFFF) < GUARD[1]: self.guard_hit('DMA', a, v)
+            self.ram[a & 0x1FFFF] = v
+
+    # EMU_GUARD (default C700-C800, the menu tables; 0 = off): a write there from outside
+    # menu.asm (labels menu_code .. menu_code_end) is reported once per PC and address range.
+    def guard_hit(self, who, a, v):
+        k = (who, self.pc)
+        n = self.guard_seen.get(k, 0)
+        self.guard_seen[k] = n + 1
+        if n < 3:
+            print('GUARD: %s write $%06X = %02X, PC $%04X (%s)%s' % (
+                who, a, v, self.pc, self.near(self.pc), ' (further hits from here not shown)' if n == 2 else ''),
+                flush=True)
+
+    def near(self, pc):
+        best = None
+        for name, adr in self.sym.items():
+            if adr <= pc and (best is None or adr > best[1]): best = (name, adr)
+        return '%s+%d' % (best[0], pc - best[1]) if best else '?'
 
     def io_read(self, a):
         if a == 0xD0A0: return (self.d0a0 & 0x8F) if self.rec is not None else 0xFF
@@ -248,7 +281,10 @@ class Emu:
     def io_write(self, a, v):
         if a == 0xD0A0: self.d0a0 = v; return
         if 0xD040 <= a < 0xD048:
-            self.ram[self.dat_addr(a - 0xD040)] = v; return
+            da = self.dat_addr(a - 0xD040)
+            y = self.vic[0x3D] | ((self.vic[0x3C] & 0x80) << 1)
+            if y >= 200 or GUARD[0] <= da < GUARD[1]: self.guard_hit('DAT line %d' % y, da, v)
+            self.ram[da] = v; return
         if a == 0xD700:
             self.dma(v | (self.d701 << 8) | ((self.d702 & 0x7F) << 16)); return
         if a == 0xD701: self.d701 = v; return
@@ -292,6 +328,11 @@ class Emu:
             self.inhibit = False
         if op == 0x00:
             raise RuntimeError('BRK at $%04X' % self.pc)
+        if self.pc == self.chk_at:               # main loop: the clip and rectangle stacks empty
+            bad = (self.ram[self.chk_sp[0]], self.ram[self.chk_sp[1]], self.ram[0x1B])
+            if (bad[0] or bad[1] or bad[2] > 200) and bad != self.chk_last:
+                print('CHECK: main loop with clip_sp %d, r_sp %d, clip_y1 %d' % bad, flush=True)
+            self.chk_last = bad
         if self.pc in self.trace:                # EMU_TRACE=label,...: a line at each pass
             print('trace %s frame %d A=%02X X=%02X Y=%02X gi=%d' % (self.trace[self.pc], self.ram[0x5A] | self.ram[0x5B] << 8,
                   self.a, self.x, self.y, self.ram[0x40]))
@@ -322,7 +363,7 @@ class Emu:
                 self.line = line
                 cmp_ = self.vic[0x12] | (self.vic[0x11] & 0x80) << 1
                 if line == cmp_: self.d019 |= 1
-            if self.rx_full is None and self.cyc >= self.rx_next:
+            if self.rx_full is None and self.cyc >= self.rx_next and not self.rx_hold:
                 self.modem.poll()
                 if self.rxq:
                     self.rx_full = self.rxq.pop(0)
@@ -492,6 +533,8 @@ def main():
     os.makedirs(out, exist_ok=True)
     e = Emu(os.path.join(ROOT, 'build', 'meganet.prg'), rom)
     e.sym = read_sym(os.path.join(ROOT, 'build', 'meganet.sym'))
+    e.guard_ok, e.guard_end = e.sym.get('menu_code', 0), e.sym.get('menu_code_end', 0)
+    if 'main_loop' in e.sym: e.chk_at, e.chk_sp = e.sym['main_loop'], (e.sym['clip_sp'], e.sym['r_sp'])
     e.read_word = lambda lab: e.ram[e.sym[lab]] | e.ram[e.sym[lab] + 1] << 8
     e.mark = (0, 0, 0, 0)
     if os.environ.get('EMU_PROF'): e.prof_at = e.sym[os.environ['EMU_PROF']]
@@ -527,7 +570,8 @@ def main():
                     for _ in range(int(v or 500)):
                         e.run_frame()
                         busy = e.rxq or e.rx_full is not None or e.read_word('rxt') != e.read_word('irq_rxh') \
-                            or any(e.ram[0xC6C0 + i] for i in range(63))
+                            or any(e.ram[0xC6C0 + i] for i in range(63)) \
+                            or ('pend_on' in e.sym and e.ram[e.sym['pend_on']])
                         quiet = 0 if busy else quiet + 1
                         if quiet >= 25: break          # half a second with nothing to do
                 print('%s: %d frames, %d cycles, %d DMA jobs, %d DMA bytes' % (
@@ -550,6 +594,8 @@ def main():
                         m = 0x80 >> (x & 7)
                         h[(1 if e.ram[0x8000 + o] & m else 0) | (2 if e.ram[0x18000 + o] & m else 0)] += 1
                 print('colours %s: black %d white %d grey %d navy %d' % (v, *h))
+            elif k == 'rxhold':
+                e.rx_hold = v == '1'
             elif k == 'touch':
                 open(v, 'w').close()
             elif k == 'waitrx':

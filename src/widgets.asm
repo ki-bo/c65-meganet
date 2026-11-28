@@ -2,126 +2,128 @@
 ; Drop-downs (kind 12), edit areas (kind 13), the drop-down's pop-up list and the toast.
 ; -----------------------------------------------------------------------------
 
-WIN_POPUP = $f2
+WIN_POPUP = $f2                 ; window id of the pop-up list
 
 ; ---- drop-down --------------------------------------------------------------------------------
 ; Sunken white, the selected row's text, an arrow box 11 wide at the right. Focused: the text
 ; area navy with white text. A click (or SPACE) opens the pop-up list; UP / DOWN pick the
 ; row above / below at once.
+; gd_dropdown: draw drop-down gi (R = its rectangle, clip set by caller): frame, text, arrow box.
 gd_dropdown
-        lda #C_BLACK
+        lda #C_BLACK            ; frame: black top/left, white bottom/right (sunken)
         ldx #C_WHITE
         jsr r_frame
-        jsr r_inset
+        jsr r_inset             ; R = inner rectangle
         jsr r_save              ; inner
         jsr sb_rect             ; the arrow box
         lda #G_DOWN
-        jsr sb_box
-        jsr r_restore
+        jsr sb_box              ; draw the box with the down arrow
+        jsr r_restore           ; back to the inner rectangle
         sec                     ; the text area: inner minus the box
         lda rw
         sbc #11
         sta rw
         bcs +
         dec rw+1
-+       lda #C_WHITE
++       lda #C_WHITE            ; normal colours: black on white
         sta bgc
         lda #C_BLACK
         sta fgc
-        ldx gi
-        cpx focus_g
+        ldx gi                  ; X = this drop-down
+        cpx focus_g             ; focused?
         bne +
-        lda #C_NAVY
+        lda #C_NAVY             ; focused: white on navy
         sta bgc
         lda #C_WHITE
         sta fgc
 +       lda bgc
-        jsr r_fill
-        jsr clip_to_r
-        bcs ddr_out
+        jsr r_fill              ; clear the text area
+        jsr clip_to_r           ; clip to it
+        bcs ddr_out             ; nothing visible
         ldx gi                  ; the selected row
-        lda g_vh,x
+        lda g_vh,x              ; row number is a word: high byte set = none selected
         bne ddr_out
-        ldy g_st,x
-        cpy #$ff
+        ldy g_st,x              ; Y = the store of the drop-down
+        cpy #$ff                ; no store
         beq ddr_out
-        lda g_vl,x
-        cmp st_count,y
+        lda g_vl,x              ; selected row
+        cmp st_count,y          ; beyond the rows of the store?
         bcs ddr_out
-        phy
+        phy                     ; X = store (via the stack)
         plx
-        jsr st_get
-        clc
+        jsr st_get              ; the row's text to LBUF (length byte first)
+        clc                     ; text at x = inner x + 2
         lda rx
         adc #2
         sta tx
         lda rx+1
         adc #0
         sta tx+1
-        lda ry
+        lda ry                  ; y = inner y + 1
         inc
         sta ty
-        lda #<(LBUF+1)
+        lda #<(LBUF+1)          ; sptr = the characters after the length byte
         sta sptr
         lda #>(LBUF+1)
         sta sptr+1
         lda LBUF
         sta tlen
         lda #0
-        sta tflags
+        sta tflags              ; not bold
         jsr draw_text
-ddr_out jmp gd_out
+ddr_out jmp gd_out              ; done (common exit of the gadget drawers)
 
 ; dd_key: A = key for the focused drop-down gi. C = 1 if used.
+; SPACE opens the list; UP / DOWN pick the row above / below at once.
 dd_key
         cmp #' '
         bne +
         jsr popup_open
-        sec
+        sec                     ; used
         rts
 +       cmp #K_UP
         beq +
         cmp #K_DOWN
         beq +
-        clc
+        clc                     ; not a drop-down key
         rts
-+       sta u2
++       sta u2                  ; u2 = the key
         ldx gi
-        ldy g_st,x
+        ldy g_st,x              ; Y = store
         cpy #$ff
-        beq ddk_yes
+        beq ddk_yes             ; no store, or no rows: key used, nothing to do
         lda st_count,y
         beq ddk_yes
-        sta u3
+        sta u3                  ; u3 = number of rows
         lda g_vh,x              ; none yet: the first row
         beq +
-        lda #0
+        lda #0                  ; row 0
         bra ddk_set
-+       lda u2
++       lda u2                  ; UP: one row above (not before the first)
         cmp #K_UP
         bne +
         lda g_vl,x
-        beq ddk_yes
+        beq ddk_yes             ; already the first
         dec
         bra ddk_set
-+       lda g_vl,x
++       lda g_vl,x              ; DOWN: one row below (not past the last)
         inc
         cmp u3
-        bcs ddk_yes
-ddk_set jsr dd_pick
-ddk_yes sec
+        bcs ddk_yes             ; already the last
+ddk_set jsr dd_pick             ; select and send it
+ddk_yes sec                     ; used
         rts
 
 ; dd_pick: row A of drop-down gi: shown, SELECT sent. Uses everything.
 dd_pick
         ldx gi
-        sta g_vl,x
-        sta u0
+        sta g_vl,x              ; selected row (word)
+        sta u0                  ; u1:u0 = the row for the event
         lda #0
         sta g_vh,x
         sta u1
-        jsr g_redraw
-        jmp ev_select_u
+        jsr g_redraw            ; draw the new text
+        jmp ev_select_u         ; send the SELECT event
 
 ; ---- the pop-up list -------------------------------------------------------------------------
 ; A client window ($F2) right under the drop-down with a list box that shows the drop-down's
@@ -132,13 +134,13 @@ pp_dd    !byte $ff              ; the drop-down it belongs to
 popup_open
         ldx gi
         ldy g_st,x
-        cpy #$ff
+        cpy #$ff                ; no store: nothing to show
         bne +
         rts
-+       lda st_count,y
++       lda st_count,y          ; no rows: nothing to show
         bne +
         rts
-+       stx pp_dd
++       stx pp_dd               ; remember the drop-down and its store
         sty pp_st
         cmp #10                 ; rows shown: at most 10
         bcc +
@@ -148,7 +150,7 @@ popup_open
         asl
         clc
         adc #6
-        sta p_h
+        sta p_h                 ; p_h = window height
         jsr g_rect              ; the drop-down on the screen
         clc                     ; w = drop-down w + 16, at least 64
         lda rw
@@ -174,10 +176,10 @@ popup_open
         lda #0
         sta p_x
         sta p_x+1
-+       clc
++       clc                     ; right edge past SCR_W - 8?
         lda p_x
         adc p_w
-        sta u0
+        sta u0                  ; u1:u0 = x + w
         lda p_x+1
         adc p_w+1
         sta u1
@@ -185,9 +187,9 @@ popup_open
         cmp #<(SCR_W - 8 + 1)
         lda u1
         sbc #>(SCR_W - 8 + 1)
-        bcc +
+        bcc +                   ; fits
         sec
-        lda #<(SCR_W - 8)
+        lda #<(SCR_W - 8)       ; then x = SCR_W - 8 - w
         sbc p_w
         sta p_x
         lda #>(SCR_W - 8)
@@ -199,33 +201,33 @@ popup_open
         sta p_y
         clc
         adc p_h
-        adc #18
+        adc #4                  ; (the bare window's frame)
         bcs pp_up               ; (past 255)
         cmp #SCR_H+1
-        bcc pp_ok
-pp_up   lda ry
+        bcc pp_ok               ; fits below
+pp_up   lda ry                  ; above: y = ry - h - 4
         sec
         sbc p_h
         bcc pp_top
         sec
-        sbc #18
+        sbc #4
         bcc pp_top
         cmp #MENU_H
         bcs +
 pp_top  lda #MENU_H             ; (at most up to the bar)
 +       sta p_y
-pp_ok   lda #WIN_POPUP
+pp_ok   lda #WIN_POPUP          ; new bare window with the pop-up's id
         sta p_id
-        lda #0
+        lda #WF_BARE            ; no title bar: the rows right under the frame
         sta p_fl
         jsr win_new
         bcc +
-        rts
+        rts                     ; no free window
 +       jsr w_title_ptr         ; no title
         ldy #0
-        tya
+        tya                     ; A = 0
         sta (gptr),y
-        lda #1
+        lda #1                  ; the list box inside: id 1, at 0,0 of the window client
         sta p_id
         lda #K_LISTBOX
         sta p_kind
@@ -235,56 +237,56 @@ pp_ok   lda #WIN_POPUP
         sta p_y
         sta p_fl
         jsr gad_new
-        bcs +
+        bcs +                   ; no free gadget
         lda pp_st               ; the drop-down's store, not owned
         sta g_st,x
-        ldy pp_dd
+        ldy pp_dd               ; take over its selected row
         lda g_vl,y
         sta g_vl,x
         lda g_vh,y
         sta g_vh,x
-        jsr list_show_sel
+        jsr list_show_sel       ; scroll the selection into view
         lda #WIN_POPUP
         jsr win_find
         stx wi
-        jsr win_show
+        jsr win_show            ; draw the window
         lda #WIN_POPUP          ; the focus on its list
         jsr win_find
         stx wi
         jsr focus_top
 +       rts
-pp_st    !byte 0
+pp_st    !byte 0                ; the drop-down's store
 
 ; popup_close: the pop-up goes, the focus back to its drop-down. Uses everything.
 popup_close
         lda #WIN_POPUP
         jsr win_find
         bcs +
-        rts
+        rts                     ; not open
 +       stx wi
         jsr win_close
         lda pp_dd
         cmp #$ff
-        beq +
+        beq +                   ; no drop-down: focus whatever is on top
         sta gi
-        lda #$ff
+        lda #$ff                ; forget the link
         sta pp_dd
         ldx gi
-        lda g_win,x
+        lda g_win,x             ; its window gone? then focus the top window
         cmp #$ff
         beq +
-        jmp focus_set
+        jmp focus_set           ; focus the drop-down
 +       jmp focus_top
 
 ; popup_select: lp_row picked in the pop-up's list (by mouse, or RETURN): to the drop-down.
 popup_select
         lda pp_dd
-        pha
+        pha                     ; save the drop-down
         lda lp_row
-        pha
+        pha                     ; save the row
         jsr popup_close
         pla
-        plx
+        plx                     ; X = the drop-down
         cpx #$ff
         beq +
         stx gi
@@ -299,13 +301,13 @@ popup_outside
         bcs +
         rts                     ; (C = 0)
 +       stx wi
-        jsr w_rect
-        jsr in_r
+        jsr w_rect              ; R = the pop-up's rectangle
+        jsr in_r                ; pointer inside?
         bcc +
-        clc
+        clc                     ; inside: not used here
         rts
-+       jsr popup_close
-        sec
++       jsr popup_close         ; outside: close it
+        sec                     ; press used up
         rts
 
 ; ---- edit areas -------------------------------------------------------------------------------
@@ -316,8 +318,8 @@ popup_outside
 
 ; edit_cols: A = columns of edit gi. Uses A, X.
 edit_cols
-        jsr view_cols
-        cmp #64
+        jsr view_cols           ; columns by the width
+        cmp #64                 ; at most 63
         bcc +
         lda #63
 +       rts
@@ -326,31 +328,31 @@ edit_cols
 edit_append
         ldx gi
         ldy g_st,x
-        cpy #$ff
+        cpy #$ff                ; no store
         beq +
         lda st_count,y
-        cmp #ELINES
+        cmp #ELINES             ; full
         bcs +
-        pha
+        pha                     ; keep the old count = the new line's number
         inc
-        sta st_count,y
+        sta st_count,y          ; one more line
         ldy #0
-        lda (sptr),y
+        lda (sptr),y            ; length byte
         sta wlen
         clc
         lda sptr
-        adc #1
+        adc #1                  ; wpiece = sptr + 1 (the characters)
         sta wpiece
         lda sptr+1
         adc #0
         sta wpiece+1
         ldx gi
-        lda g_st,x
+        lda g_st,x              ; X = store
         tax
-        pla
-        jsr st_put
+        pla                     ; A = line number
+        jsr st_put              ; store the line
         ldx gi
-        lda #1
+        lda #1                  ; mark the gadget for redraw
         sta g_dirty,x
 +       rts
 
@@ -358,12 +360,12 @@ edit_append
 ed_get
         ldx gi
         ldy g_st,x
-        phy
+        phy                     ; X = store (via the stack)
         plx
-        jmp st_get
+        jmp st_get              ; line A to LBUF
 ed_put
-        pha
-        lda #<(LBUF+1)
+        pha                     ; keep the line number
+        lda #<(LBUF+1)          ; source = the characters after the length byte
         sta wpiece
         lda #>(LBUF+1)
         sta wpiece+1
@@ -373,7 +375,7 @@ ed_put
         lda g_st,x
         tax
         pla
-        jmp st_put
+        jmp st_put              ; LBUF to line A
 
 ; ed_count: A = lines of edit gi (an empty edit counts as one empty line). Uses A, X, Y.
 ed_count
@@ -387,7 +389,7 @@ ed_count
         ldx gi
         ldy g_st,x
         lda #1
-        sta st_count,y
+        sta st_count,y          ; one line
 +       rts
 
 ; ed_ins_line: an empty line at A (the lines from A move down one). C = 1 if full.
@@ -396,12 +398,12 @@ ed_ins_line
         ldx gi
         ldy g_st,x
         lda st_count,y
-        cmp #ELINES
+        cmp #ELINES             ; full?
         bcc +
-        rts
+        rts                     ; full: C = 1
 +       sta ed_i                ; from the last down to A: line i -> i + 1
         inc
-        sta st_count,y
+        sta st_count,y          ; one more line
 -       lda ed_i
         cmp ed_at
         beq +
@@ -411,11 +413,11 @@ ed_ins_line
         jsr ed_put
         dec ed_i
         bra -
-+       lda #0
++       lda #0                  ; the new line at A is empty
         sta LBUF
         lda ed_at
         jsr ed_put
-        clc
+        clc                     ; C = 0: inserted
         rts
 
 ; ed_del_line: line A goes (the lines after it move up one).
@@ -425,36 +427,38 @@ ed_del_line
         ldy g_st,x
         lda ed_i
         inc
-        cmp st_count,y
+        cmp st_count,y          ; last line reached?
         bcs +
-        jsr ed_get
+        jsr ed_get              ; line i + 1 -> line i
         lda ed_i
         jsr ed_put
         inc ed_i
         bra -
-+       lda st_count,y
++       lda st_count,y          ; one line less
         dec
         sta st_count,y
         rts
-ed_at   !byte 0
-ed_i    !byte 0
+ed_at   !byte 0                 ; line to insert at
+ed_i    !byte 0                 ; line index
 ed_keep !byte 0                 ; ek_wrap: characters kept on the line
 ed_c    !byte 0                 ; the key
-ed_cols !byte 0
+ed_cols !byte 0                 ; columns of the edit
 ed_tmp  !fill 64, 0             ; a line's tail
 
 ; edit_key: A = key for the focused edit gi. C = 1 if used.
+; Printable keys insert at the caret (wrapping at the width), RETURN splits the line, DEL deletes or joins,
+; the arrows and HOME move the caret. Every path ends in ek_done (caret line in view, redraw, C = 1).
 edit_key
         sta ed_c
         ldx gi
         ldy g_st,x
-        cpy #$ff
+        cpy #$ff                ; no store: not used
         bne +
         clc
         rts
 +       jsr edit_cols
         sta ed_cols
-        jsr ed_count
+        jsr ed_count            ; make sure there is a line 0
         lda ed_c
         cmp #K_RET
         lbeq ek_ret
@@ -470,19 +474,19 @@ edit_key
         lbeq ek_down
         cmp #K_HOME
         lbeq ek_home
-        cmp #' '
+        cmp #' '                ; printable ($20-$7e)?
         bcc ek_no
         cmp #$7f
         bcc ek_char
-ek_no   clc
+ek_no   clc                     ; not used
         rts
 
 ek_char ldx gi                  ; insert at the caret
-        lda g_vl,x
+        lda g_vl,x              ; the caret's line
         jsr ed_get
         ldx gi
         lda LBUF                ; move car+1 .. len one on
-        tay
+        tay                     ; Y = length
 -       tya
         cmp g_car,x
         beq +
@@ -490,15 +494,15 @@ ek_char ldx gi                  ; insert at the caret
         sta LBUF+1,y
         dey
         bra -
-+       lda ed_c
++       lda ed_c                ; the new character at the caret
         sta LBUF+1,y
         inc LBUF
-        inc g_car,x
+        inc g_car,x             ; caret after it
         lda LBUF
-        cmp ed_cols
+        cmp ed_cols             ; longer than the width?
         beq +
         bcs ek_wrap
-+       lda g_vl,x
++       lda g_vl,x              ; fits: store the line
         jsr ed_put
         jmp ek_done
 ek_wrap ldy ed_cols             ; too long: cut after the last space at or before the width
@@ -520,7 +524,7 @@ ek_wrap ldy ed_cols             ; too long: cut after the last space at or befor
         inx
         sta ed_tmp,x
         bra -
-+       stx ed_tmp
++       stx ed_tmp              ; tail length
         ldx gi                  ; a new line below for it, if there is room
         ldy g_st,x
         lda st_count,y
@@ -531,7 +535,7 @@ ek_wrap ldy ed_cols             ; too long: cut after the last space at or befor
         sta LBUF
         dec g_car,x
         jmp ek_done
-+       lda ed_keep
++       lda ed_keep             ; the line keeps only its first part
         sta LBUF
         ldx gi
         lda g_vl,x
@@ -539,7 +543,7 @@ ek_wrap ldy ed_cols             ; too long: cut after the last space at or befor
         ldx gi
         lda g_vl,x
         inc
-        jsr ed_ins_line
+        jsr ed_ins_line         ; new empty line below
         ldx #0                  ; the tail into it
 -       lda ed_tmp,x
         sta LBUF,x
@@ -568,11 +572,11 @@ ek_ret  ldx gi                  ; split the line at the caret
         ldy g_st,x
         lda st_count,y
         cmp #ELINES
-        lbcs ek_done
+        lbcs ek_done            ; no room for another line
         ldx #0                  ; the tail
         ldy gi
         lda g_car,y
-        tay
+        tay                     ; Y = caret column
 -       cpy LBUF
         bcs +
         iny
@@ -580,17 +584,17 @@ ek_ret  ldx gi                  ; split the line at the caret
         inx
         sta ed_tmp,x
         bra -
-+       stx ed_tmp
++       stx ed_tmp              ; tail length
         ldx gi
         lda g_car,x
-        sta LBUF
+        sta LBUF                ; the line ends at the caret
         lda g_vl,x
         jsr ed_put
         ldx gi
         lda g_vl,x
         inc
         jsr ed_ins_line
-        ldx #0
+        ldx #0                  ; the tail into the new line
 -       lda ed_tmp,x
         sta LBUF,x
         inx
@@ -601,7 +605,7 @@ ek_ret  ldx gi                  ; split the line at the caret
         inc
         jsr ed_put
         ldx gi
-        inc g_vl,x
+        inc g_vl,x              ; the caret to the start of the new line
         lda #0
         sta g_car,x
         jmp ek_done
@@ -636,16 +640,16 @@ ek_join lda g_vl,x              ; at the start: onto the line above, if it fits
         ldx gi
         lda g_vl,x
         dec
-        jsr ed_get
+        jsr ed_get              ; the line above
         lda LBUF
         clc
-        adc ed_tmp
+        adc ed_tmp              ; combined length
         cmp ed_cols
         beq +
-        lbcs ek_done
+        lbcs ek_done            ; too long: nothing
 +       ldx gi
         lda LBUF
-        sta g_car,x
+        sta g_car,x             ; the caret at the join
         ldy LBUF                ; append
         ldx #0
 -       cpx ed_tmp
@@ -655,16 +659,16 @@ ek_join lda g_vl,x              ; at the start: onto the line above, if it fits
         iny
         inx
         bra -
-+       sty LBUF
++       sty LBUF                ; new length
         ldx gi
         lda g_vl,x
         dec
-        jsr ed_put
+        jsr ed_put              ; store the joined line above
         ldx gi
         lda g_vl,x
-        jsr ed_del_line
+        jsr ed_del_line         ; remove this line
         ldx gi
-        dec g_vl,x
+        dec g_vl,x              ; the caret's line is the one above
         lbra ek_done
 
 ek_left ldx gi
@@ -682,7 +686,7 @@ ek_right
         jsr ed_get
         ldx gi
         lda g_car,x
-        cmp LBUF
+        cmp LBUF                ; at the end of the line?
         bcs +
         inc g_car,x
         bra ek_done
@@ -690,14 +694,14 @@ ek_right
         lda g_vl,x
         inc
         cmp st_count,y
-        bcs ek_done
+        bcs ek_done             ; no next line
         sta g_vl,x
         lda #0
         sta g_car,x
         bra ek_done
 ek_up   ldx gi
         lda g_vl,x
-        beq ek_done
+        beq ek_done             ; already the first line
         dec g_vl,x
         bra ek_clamp
 ek_down ldx gi
@@ -705,7 +709,7 @@ ek_down ldx gi
         lda g_vl,x
         inc
         cmp st_count,y
-        bcs ek_done
+        bcs ek_done             ; already the last line
         sta g_vl,x
         bra ek_clamp
 ek_home ldx gi
@@ -729,24 +733,24 @@ ek_clamp
         sta g_car,x
 ek_done jsr ed_show             ; the caret's line in view, drawn
         jsr g_redraw
-        sec
+        sec                     ; key used
         rts
 
 ; ed_show: scroll edit gi so that the caret's line shows. Uses A, X, t4, u6.
 ed_show
         jsr rows_vis
-        sta u6
+        sta u6                  ; u6 = rows visible
         ldx gi
         lda g_vl,x
-        cmp g_scr,x
+        cmp g_scr,x             ; above the top row?
         bcs +
-        sta g_scr,x
+        sta g_scr,x             ; then the caret's line becomes the top row
         rts
 +       sec
         sbc g_scr,x
-        cmp u6
+        cmp u6                  ; below the last visible row?
         bcc +
-        lda g_vl,x
+        lda g_vl,x              ; then the top row = caret line - rows + 1
         sec
         sbc u6
         inc
@@ -757,29 +761,29 @@ ed_show
 ; focused edit, a black bar 1 x 8.
 edit_caret
         ldx gi
-        cpx focus_g
+        cpx focus_g             ; only for the focused edit
         bne +
         lda g_vl,x
         sec
-        sbc g_scr,x
-        bcc +
+        sbc g_scr,x             ; row on screen = caret line - top row
+        bcc +                   ; above the view
         cmp rv_vis
-        bcs +
+        bcs +                   ; below the view
         asl
         asl
         asl
-        sta u0
-        jsr r_restore_keep
+        sta u0                  ; u0 = row * 8
+        jsr r_restore_keep      ; R = the inner rectangle again
         lda ry
         clc
         adc #2
         adc u0
-        sta ry
+        sta ry                  ; y = inner y + 2 + row * 8
         lda #8
         sta rh
         ldx gi
         lda g_car,x             ; x = inner x + 2 + car * 8
-        sta u0
+        sta u0                  ; u1:u0 = caret column * 8
         lda #0
         sta u1
         asl u0
@@ -790,7 +794,7 @@ edit_caret
         rol u1
         clc
         lda rx
-        adc u0
+        adc u0                  ; x = inner x + caret column * 8 + 1
         sta rx
         lda rx+1
         adc u1
@@ -829,9 +833,9 @@ edit_click
         ldy g_st,x
         cmp st_count,y
         bcc +
-        lda st_count,y
+        lda st_count,y          ; past the last line: the last line
         dec
-+       sta g_vl,x
++       sta g_vl,x              ; caret line
         sec                     ; column = (x - inner x - 2) / 8
         lda mouse_x
         sbc rx
@@ -847,7 +851,7 @@ edit_click
         dec u1
 +       lda u1
         bpl +
-        lda #0
+        lda #0                  ; left of the text: column 0
         sta u0
         sta u1
 +       lsr u1
@@ -859,19 +863,19 @@ edit_click
         ldx gi
         lda u0
         sta g_car,x
-        jmp ek_clamp
+        jmp ek_clamp            ; limit the column to the line's length and show it
 
 ; send_texts: a TEXT for every edit of window wi: u8 win, u8 gid, u8 n, n x str (trailing
 ; empty lines left out). Sent straight to the UART (a frame can be 2 KB). Uses everything.
 send_texts
         lda #0
-        sta st_g
+        sta st_g                ; st_g = gadget number
 -       ldx st_g
         lda g_win,x
-        cmp wi
+        cmp wi                  ; in the window wi?
         bne +
         lda g_kind,x
-        cmp #K_EDIT
+        cmp #K_EDIT             ; an edit?
         bne +
         stx gi
         jsr send_text
@@ -882,14 +886,15 @@ send_texts
         rts
 st_g    !byte 0
 
+; send_text: the TEXT message for edit gi, if online. Uses everything.
 send_text
         lda m_state
         cmp #M_ONLINE
         beq +
-        rts
+        rts                     ; not online
 +       ldx gi
         ldy g_st,x
-        cpy #$ff
+        cpy #$ff                ; no store
         bne +
         rts
 +       lda st_count,y          ; n = lines, trailing empty ones dropped
@@ -897,10 +902,10 @@ send_text
 -       lda st_n
         beq +
         dec
-        jsr ed_get
+        jsr ed_get              ; the last line
         lda LBUF
-        bne +
-        dec st_n
+        bne +                   ; not empty: keep n
+        dec st_n                ; empty: drop it
         bra -
 +       lda #5                  ; length = type + win + gid + n + the strings + 1 (u16 part)
         sta st_len
@@ -925,21 +930,21 @@ send_text
         sta st_len
         bcs +
         dec st_len+1
-+       lda st_len
++       lda st_len              ; the frame: length word
         jsr uart_send
         lda st_len+1
         jsr uart_send
-        lda #$8b
+        lda #$8b                ; message type TEXT
         jsr uart_send
         ldx gi
         lda g_win,x
         tax
-        lda w_id,x
+        lda w_id,x              ; the window's id
         jsr uart_send
         ldx gi
-        lda g_id,x
+        lda g_id,x              ; the gadget's id
         jsr uart_send
-        lda st_n
+        lda st_n                ; number of strings
         jsr uart_send
         lda #0
         sta st_i
@@ -959,26 +964,27 @@ send_text
 ++      inc st_i
         bra -
 +       rts
-st_n    !byte 0
-st_i    !byte 0
-st_len  !word 0
+st_n    !byte 0                 ; number of lines to send
+st_i    !byte 0                 ; line being sent
+st_len  !word 0                 ; frame length
 
 ; ---- toast ------------------------------------------------------------------------------------
 ; TOAST: u8 seconds, u8 slot, str text: a box at the bottom right over everything, no input.
 toast_t   !word 0               ; frames left, 0 = none
-toast_txt !fill 64, 0
+toast_txt !fill 64, 0           ; length-prefixed text
 
+; m_toast: server message TOAST: read seconds, slot (unused) and text; show the toast. Uses everything.
 m_toast
         jsr rd8
         sta u0                  ; seconds * 50
-        jsr rd8
-        jsr rd_ps
-        jsr toast_hide
+        jsr rd8                 ; slot (not used)
+        jsr rd_ps               ; text to sptr
+        jsr toast_hide          ; a toast showing goes first
         ldy #0
         lda (sptr),y
         cmp #61
         bcc +
-        lda #60
+        lda #60                 ; at most 60 characters
 +       sta toast_txt
         tay
         beq +
@@ -988,7 +994,7 @@ m_toast
         bne -
 +       lda u0
         bne +
-        lda #5
+        lda #5                  ; no time given: 5 seconds
 +       ldx #50
         jsr mul8
         lda t0
@@ -996,7 +1002,7 @@ m_toast
         lda t1
         sta toast_t+1
         jsr clip_push
-        jsr clip_full
+        jsr clip_full           ; paint over everything
         jsr toast_paint
         jmp clip_pop
 
@@ -1018,14 +1024,14 @@ toast_rect
         sta rw
         bcc +
         inc rw+1
-+       sec
++       sec                     ; x = SCR_W - 4 - w (right aligned)
         lda #<(SCR_W - 4)
         sbc rw
         sta rx
         lda #>(SCR_W - 4)
         sbc rw+1
         sta rx+1
-        lda #SCR_H - 18
+        lda #SCR_H - 18         ; y = 18 above the bottom, height 14
         sta ry
         lda #14
         sta rh
@@ -1036,15 +1042,15 @@ toast_paint
         lda toast_t
         ora toast_t+1
         bne +
-        rts
+        rts                     ; none up
 +       jsr toast_rect
-        lda #C_BLACK
+        lda #C_BLACK            ; a black frame
         ldx #C_BLACK
         jsr r_frame
         jsr r_inset
-        lda #C_WHITE
+        lda #C_WHITE            ; white inside
         jsr r_fill
-        clc
+        clc                     ; text at x + 5, y + 2
         lda rx
         adc #5
         sta tx
@@ -1055,7 +1061,7 @@ toast_paint
         clc
         adc #2
         sta ty
-        lda #C_BLACK
+        lda #C_BLACK            ; black on white
         sta fgc
         lda #C_WHITE
         sta bgc
@@ -1072,7 +1078,7 @@ toast_hide
         lda toast_t
         ora toast_t+1
         bne +
-        rts
+        rts                     ; none up
 +       lda #0
         sta toast_t
         sta toast_t+1
@@ -1084,22 +1090,22 @@ toast_tick
         lda frames
         cmp tt_last
         bne +
-        rts
+        rts                     ; no new frame
 +       sta tt_last
         lda toast_t
         ora toast_t+1
         bne +
-        rts
+        rts                     ; none up
 +       lda toast_t
         bne +
         dec toast_t+1
-+       dec toast_t
++       dec toast_t             ; one frame less
         lda toast_t
         ora toast_t+1
         bne +
         lda #1                  ; (toast_hide needs it non-zero)
         sta toast_t
-        jmp toast_hide
+        jmp toast_hide          ; time is up: take it down
 +       lda toast_t             ; every 8 frames drawn again (windows drawn since may cover it)
         and #7
         beq +
@@ -1108,4 +1114,4 @@ toast_tick
         jsr clip_full
         jsr toast_paint
         jmp clip_pop
-tt_last !byte 0
+tt_last !byte 0                 ; frame counter of the last tick

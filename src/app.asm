@@ -3,7 +3,7 @@
 ; of the GUI and the modem.
 ; -----------------------------------------------------------------------------
 
-WIN_CONNECT = $f0
+WIN_CONNECT = $f0               ; id of the connect window (client's own, server ids are below $F0)
 
 ; connect window gadget ids
 CG_HOST   = 2
@@ -19,6 +19,7 @@ CG_ENAME  = 15                  ; its entry name
 CG_SAVE   = 16
 CG_DEL    = 17
 CG_PBNOTE = 18
+CG_NEW    = 23                  ; New User: sign up
 PB_HOST   = 32                  ; book list rows 32 + r: slot digit + host:port of row r
 PB_NAME   = 48                  ; rows 48 + r: its name
 
@@ -30,59 +31,62 @@ PB_NAME   = 48                  ; rows 48 + r: its name
         !word .w
         !byte .h, .fl
 }
+; the connect window's gadgets, each followed by its length-prefixed text; a 0 id ends the list
 connect_gads
-        +gad 1, K_LABEL, 8, 8, 96, 12, 0
+        +gad 1, K_LABEL, 8, 8, 96, 12, 0  ; label
         +pstr "Server:"
-        +gad CG_HOST, K_TEXTBOX, 108, 8, 188, 12, 0
+        +gad CG_HOST, K_TEXTBOX, 108, 8, 188, 12, 0  ; Server field
         +pstr "127.0.0.1:6400"
-        +gad 19, K_LABEL, 8, 20, 288, 10, 0
+        +gad 19, K_LABEL, 8, 20, 288, 10, 0  ; help text lines under it
         +pstr "host, host:port, [::1]:6400 (port"
         +gad 20, K_LABEL, 8, 30, 288, 10, 0
         +pstr "23 if none), or 0-9: a book slot"
-        +gad 3, K_LABEL, 8, 44, 96, 12, 0
+        +gad 3, K_LABEL, 8, 44, 96, 12, 0  ; Screen name
         +pstr "Screen name:"
         +gad CG_NAME, K_TEXTBOX, 108, 44, 188, 12, 0
         +pstr ""
-        +gad 5, K_LABEL, 8, 60, 96, 12, 0
+        +gad 5, K_LABEL, 8, 60, 96, 12, 0  ; Password
         +pstr "Password:"
         +gad CG_PASS, K_PASSWORD, 108, 60, 188, 12, 0
         +pstr ""
-        +gad CG_MOUSE, K_CHECKBOX, 108, 76, 188, 12, 0
+        +gad CG_MOUSE, K_CHECKBOX, 108, 76, 188, 12, 0  ; mouse port check box (checked = port 2)
         +pstr "Mouse in port 2"
-        +gad 11, K_GROUP, 8, 90, 288, 4, 0
+        +gad 11, K_GROUP, 8, 90, 288, 4, 0  ; separator line
         +pstr ""
-        +gad CG_GO, K_BUTTON, 108, 98, 90, 16, GF_DEFAULT
+        +gad CG_NEW, K_BUTTON, 8, 98, 92, 16, 0  ; buttons: New User, Connect, Hang up
+        +pstr "New User"
+        +gad CG_GO, K_BUTTON, 108, 98, 90, 16, GF_DEFAULT  ; default button (RETURN)
         +pstr "Connect"
         +gad CG_HANG, K_BUTTON, 206, 98, 90, 16, 0
         +pstr "Hang up"
-        +gad CG_STATUS, K_LABEL, 8, 118, 288, 10, 0
+        +gad CG_STATUS, K_LABEL, 8, 118, 288, 10, 0  ; status line
         +pstr "Not connected."
-        +gad CG_REC, K_LABEL, 8, 130, 288, 10, 0
+        +gad CG_REC, K_LABEL, 8, 130, 288, 10, 0  ; RAM expansion line
         +pstr "RAM expansion: none"
-        +gad CG_BOOK, K_LISTBOX, 308, 8, 284, 62, 0
+        +gad CG_BOOK, K_LISTBOX, 308, 8, 284, 62, 0  ; phone book list, right half
         +pstr ""
-        +gad 13, K_LABEL, 308, 74, 96, 12, 0
+        +gad 13, K_LABEL, 308, 74, 96, 12, 0  ; phone book entry name
         +pstr "Entry name:"
         +gad CG_ENAME, K_TEXTBOX, 408, 74, 184, 12, 0
         +pstr ""
-        +gad CG_SAVE, K_BUTTON, 408, 90, 88, 16, 0
+        +gad CG_SAVE, K_BUTTON, 408, 90, 88, 16, 0  ; Save and Delete
         +pstr "Save"
         +gad CG_DEL, K_BUTTON, 504, 90, 88, 16, 0
         +pstr "Delete"
-        +gad 21, K_LABEL, 308, 110, 284, 10, 0
+        +gad 21, K_LABEL, 308, 110, 284, 10, 0  ; help text and note line
         +pstr "Name, then Save: stores the"
         +gad 22, K_LABEL, 308, 120, 284, 10, 0
         +pstr "Server field in the book."
         +gad CG_PBNOTE, K_LABEL, 308, 132, 284, 10, 0
         +pstr ""
-        !byte 0
+        !byte 0                 ; end of the list
 
-s_connect_title +pstr "Connect to MegaNet"
-s_rec1m +pstr "RAM expansion: 1 MB"
+s_connect_title +pstr "Connect to MegaNet"  ; window title
+s_rec1m +pstr "RAM expansion: 1 MB"  ; status text for a found 1 MB expansion
 
 ; connect_open: build and show the connect window. Uses everything.
 connect_open
-        lda #WIN_CONNECT
+        lda #WIN_CONNECT        ; window parameters: id, position, size, no flags
         sta p_id
         lda #<16
         sta p_x
@@ -98,21 +102,21 @@ connect_open
         sta p_h
         lda #0
         sta p_fl
-        jsr win_new
-        jsr w_title_ptr
+        jsr win_new             ; create the window
+        jsr w_title_ptr         ; its title slot
         lda #<s_connect_title
         sta sptr
         lda #>s_connect_title
         sta sptr+1
-        lda #63
+        lda #63                 ; title, 63 characters at most
         jsr set_ps
-        lda #<connect_gads
+        lda #<connect_gads      ; mptr walks the gadget list
         sta mptr
         lda #>connect_gads
         sta mptr+1
-co_gad  ldy #0
+co_gad  ldy #0                  ; next gadget: read its 9 header bytes into p_*
         lda (mptr),y
-        beq co_done
+        beq co_done             ; id 0: end of list
         sta p_id
         iny
         lda (mptr),y
@@ -147,8 +151,8 @@ co_gad  ldy #0
         adc #0
         sta mptr+1
         sta sptr+1
-        jsr gad_new
-        lda #127
+        jsr gad_new             ; create the gadget (gi = its slot)
+        lda #127                ; copy its text into the gadget buffer
         jsr set_ps
         ldx gi                  ; the book list: a store, nothing selected
         lda g_kind,x
@@ -165,7 +169,7 @@ co_gad  ldy #0
         sta mptr
         bcc +
         inc mptr+1
-+       bra co_gad
++       bra co_gad              ; next gadget
 co_done lda rec_mb              ; the RAM expansion found at the start
         beq +
         lda #CG_REC
@@ -185,16 +189,17 @@ co_done lda rec_mb              ; the RAM expansion found at the start
         jsr gad_find
         lda #1
         sta g_vl,x
-+       lda #CG_NAME            ; typing starts in the screen name
++       jsr pb_reset            ; the built-in phone book entry until the modem's book comes
+        lda #CG_NAME            ; typing starts in the screen name
         jsr gad_find
         stx focus_g
-        jmp win_show
+        jmp win_show            ; draw and bring to the top
 
 ; connect_slot: wi = the connect window's slot, C = 0 if it is not open. Uses A, X, Y.
 connect_slot
         lda #WIN_CONNECT
         jsr win_find
-        bcc +
+        bcc +                   ; C = 1: found, wi = slot
         stx wi
 +       rts
 
@@ -206,37 +211,41 @@ status_ax
 ; pb_note: the same on the phone book's note line.
 pb_note
         ldy #CG_PBNOTE
-+       sta sptr
++       sta sptr                ; status text at sptr
         stx sptr+1
-        phy
-        jsr connect_slot
+        phy                     ; keep the gadget id
+        jsr connect_slot        ; find the connect window
         pla
-        bcs +
+        bcs +                   ; window there?
         rts
-+       jsr gad_find
++       jsr gad_find            ; find the gadget
         bcs +
         rts
 +       stx gi
-        jsr g_buf
-        lda #127
+        jsr g_buf               ; its text buffer
+        lda #127                ; copy the text (127 at most)
         jsr set_ps
-        jmp g_redraw
+        jmp g_redraw            ; draw it again
 
 ; ---- GUI hooks -------------------------------------------------------------------------
 WIN_ALERT = $f1
 
+; app_click: a click on a gadget (gi = gadget): the alert closes, Connect / New User dial,
+; Hang up hangs up, Save / Delete act on the phone book. Uses everything.
 app_click
-        ldx gi
+        ldx gi                  ; gadget's window
         lda g_win,x
         tax
-        lda w_id,x
+        lda w_id,x              ; its id
         cmp #WIN_ALERT
         bne +
-        jmp alert_close
+        jmp alert_close         ; a click on the alert: close it
 +       ldx gi
-        lda g_id,x
+        lda g_id,x              ; which gadget?
         cmp #CG_GO
         beq ac_go
+        cmp #CG_NEW
+        beq ac_new
         cmp #CG_HANG
         bne +
         jmp modem_hangup
@@ -247,19 +256,27 @@ app_click
         bne +
         jmp pb_delete
 +       rts
-ac_go   lda m_state             ; Connect: dial the server field; online: sign on again
+; ac_go: Connect: dial the server field (or its book slot); online and not signed on: sign
+; on again. ac_new: New User: the same, but the LOGIN asks for the server's sign-up wizard.
+ac_new  lda #LOGIN_NEW          ; New User: LOGIN asks for the sign-up wizard
+        bra +
+ac_go   lda #0                  ; Connect: plain login
++       sta ac_fl               ; (taken over only when it dials or signs on)
+        lda m_state             ; already online?
         cmp #M_ONLINE
         bne +
-        lda signed
+        lda signed              ; signed on: nothing more
         bne ++
+        lda ac_fl               ; online but not signed on: sign on again
+        sta login_fl
         jmp send_login
 +       cmp #M_IDLE             ; idle, or busy with the phone book
         beq +
         cmp #M_INIT
         bcs +
-++      rts
-+       jsr connect_slot
-        lda #CG_HOST
+++      rts                     ; dialling or in another state: ignore
++       jsr connect_slot        ; get the connect window
+        lda #CG_HOST            ; the Server field to m_host
         jsr cfield
         lda #<m_host
         sta gptr
@@ -275,11 +292,15 @@ ac_go   lda m_state             ; Connect: dial the server field; online: sign o
         sta m_host+1
         lda LBUF+1
         sta m_host+2
-+       lda #0
++       lda ac_fl               ; take the login flags over for the new connection
+        sta login_fl
+        lda #0                  ; reset the received byte count
         sta rx_count
         sta rx_count+1
-        jmp modem_dial
+        jmp modem_dial          ; dial
+ac_fl   !byte 0                 ; login flags of the last Connect / New User click
 
+; app_select: a check box or list changed (gi = gadget); the mouse port setting follows the check box.
 app_select
         ldx gi
         lda g_id,x
@@ -289,10 +310,10 @@ app_select
         clc
         adc #1
         sta mouse_port
-        ldx #$7f
+        ldx #$7f                ; CIA select value for port 2 (pot / joystick lines)
         cmp #1
         beq ++
-        ldx #$bf
+        ldx #$bf                ; port 1
 ++      stx mouse_sel
 +       rts
 
@@ -314,7 +335,7 @@ app_key
 +       cmp #K_RET
         bne ak_go
         lda #WIN_POPUP
-        jsr win_find
+        jsr win_find            ; find the pop-up
         lda #1                  ; its list's selection
         stx wi
         jsr gad_find
@@ -322,23 +343,23 @@ app_key
         lda g_vh,x
         bne +
         lda g_vl,x
-        sta lp_row
+        sta lp_row              ; row picked
         jmp popup_select
 +       rts
-ak_k    !byte 0
+ak_k    !byte 0                 ; key code being handled
 ak_go   lda ak_k
         cmp #K_F1+2             ; F3: the pointer position overlay on / off
         bne +
         lda DBG+5
-        eor #1
+        eor #1                  ; toggle the overlay flag
         sta DBG+5
         bne ++
-        jmp redraw_all
+        jmp redraw_all          ; off: clean the screen
 ++      rts
-+       cmp #K_F1+6
++       cmp #K_F1+6             ; F7: hang up
         bne +
         jmp modem_hangup
-+       cmp #K_F1+4
++       cmp #K_F1+4             ; F5
         bne ak_esc
         lda zcount              ; F5: the bottom window to the top
         cmp #2
@@ -348,24 +369,29 @@ ak_go   lda ak_k
         jsr win_show
         jmp focus_top
 +       rts
-ak_esc  cmp #K_ESC
+ak_esc  cmp #K_ESC              ; ESC
         bne +
-        jsr top_slot
+        jsr top_slot            ; window on top
         bcs +
         sta wi
         tax
         lda w_id,x
         cmp #WIN_ALERT
-        lbeq alert_close
+        lbeq alert_close        ; alert: close it
         cmp #WIN_CONNECT
         bne ++
+        lda w_done,x            ; the connect window: hang up only while it is shown and
+        beq +                   ; not signed on (signed on it is hidden: F7 or the menu)
+        lda signed
+        bne +
         jmp modem_hangup
-++      lda w_fl,x
+++      lda w_fl,x              ; a server window: only if it has a close box
         and #WF_CLOSE
         beq +
-        jmp ev_closed
+        jmp ev_closed           ; closes it as the server's close
 +       rts
 
+; app_closed: a window was closed (wi = slot); closing the alert drops it. Uses A, X.
 app_closed
         ldx wi
         lda w_id,x
@@ -391,7 +417,7 @@ alert_open
         jsr win_close
 +       ldy #0                  ; lines: count the pieces (at most 4)
         lda (sptr),y
-        sta wrem
+        sta wrem                ; characters left
         clc
         lda sptr
         adc #1
@@ -410,7 +436,7 @@ alert_open
         lda al_n
         cmp #4
         bcc -
-+       lda al_n
++       lda al_n                ; at least one line
         bne +
         inc al_n
 +       lda al_n                ; h = 32 + lines * 10
@@ -422,7 +448,7 @@ alert_open
         adc u0
         adc #32
         sta p_h
-        lda #WIN_ALERT
+        lda #WIN_ALERT          ; window parameters: centred
         sta p_id
         lda #<((SCR_W - ALERT_W - 8) / 2)
         sta p_x
@@ -440,7 +466,7 @@ alert_open
         bcs +
         lda #MENU_H
 +       sta p_y
-        lda #WF_MODAL|WF_CLOSE
+        lda #WF_MODAL|WF_CLOSE  ; modal, with a close box
         sta p_fl
         jsr win_new
         bcc +
@@ -468,15 +494,15 @@ alert_open
         sta wsrc+1
         lda #0
         sta al_i
-al_line lda al_i
+al_line lda al_i                ; one label per line
         cmp al_n
         bcs al_ok
         lda wrem
         bne +
         sta wlen                ; (an empty text: one empty line)
         bra ++
-+       jsr wrap_next
-++      lda al_i
++       jsr wrap_next           ; next piece of the text: wpiece / wlen
+++      lda al_i                ; label id = line + 1
         clc
         adc #1
         sta p_id
@@ -505,7 +531,7 @@ al_line lda al_i
         sta p_fl
         jsr gad_new
         bcs al_ok
-        jsr g_buf
+        jsr g_buf               ; copy the piece into the label's text
         ldy #0
         lda wlen
         sta (gptr),y
@@ -527,7 +553,7 @@ al_ok   lda #9                  ; OK, centred under the lines
         sta p_x
         lda #>(ALERT_W / 2 - 36)
         sta p_x+1
-        lda al_n
+        lda al_n                ; y = 10 + lines * 10
         asl
         sta u0
         asl
@@ -542,25 +568,26 @@ al_ok   lda #9                  ; OK, centred under the lines
         sta p_w+1
         lda #16
         sta p_h
-        lda #GF_DEFAULT
+        lda #GF_DEFAULT         ; default button
         sta p_fl
         jsr gad_new
         bcs +
         jsr g_buf
-        ldy #2
+        ldy #2                  ; "OK" (length 2 + the text)
 -       lda s_ok,y
         sta (gptr),y
         dey
         bpl -
-+       lda #WIN_ALERT
++       lda #WIN_ALERT          ; show and focus the alert
         jsr win_find
         stx wi
         jsr win_show
         jmp focus_top
-al_txt  !word 0
-al_n    !byte 0
-al_i    !byte 0
+al_txt  !word 0                 ; alert text pointer
+al_n    !byte 0                 ; number of lines
+al_i    !byte 0                 ; line being built
 
+; alert_close: close the alert if there is one and give the focus back. Uses everything.
 alert_close
         lda #WIN_ALERT
         jsr win_find
@@ -571,8 +598,9 @@ alert_close
 +       rts
 
 ; ---- modem hooks ----------------------------------------------------------------------------
-st_tmr   !byte 0
+st_tmr   !byte 0                ; time of the last count update (frames)
 
+; on_online: the modem reported CONNECT: reset the receiver, say HELLO, show the status.
 on_online
         jsr net_reset
         jsr send_hello
@@ -580,16 +608,26 @@ on_online
         ldx #>s_st_online
         jmp status_ax
 
-; on_offline: A/X = the reason. Signed on: the server's windows go, the bar goes, the
-; connect window comes back. The reason on its status line.
+; on_offline: A/X = the reason. Signed on, or a server window open before sign-on (the
+; sign-up wizard): the server's windows go, the bar goes, the connect window comes back. The
+; reason on its status line.
 on_offline
-        sta of_msg
+        sta of_msg              ; keep the reason
         stx of_msg+1
-        lda signed
-        beq of_status
-        lda #0
+        lda signed              ; signed on: all server windows go
+        bne of_all
+        ldx #WMAX-1             ; not signed on: any window but the connect window?
+-       lda w_used,x
+        beq +
+        lda w_id,x
+        cmp #WIN_CONNECT
+        bne of_all
++       dex
+        bpl -
+        bra of_status           ; only the connect window: just the status
+of_all  lda #0
         sta signed
-        lda #$ff
+        lda #$ff                ; menu closed
         sta menu_open
         ldx #WMAX-1             ; every window but the connect window
 -       lda w_used,x
@@ -614,18 +652,18 @@ on_offline
 +       jsr redraw_all
         jsr focus_top
 of_status
-        lda of_msg
+        lda of_msg              ; the reason on the status line
         ldx of_msg+1
         jmp status_ax
-of_msg  !word 0
+of_msg  !word 0                 ; reason text pointer
 
 ; app_tick: from the main loop: a PING after 30 s of silence while signed on; while online
 ; but not signed on, the byte count on the status line once a second.
 app_tick
-        jsr dbg_overlay
+        jsr dbg_overlay         ; overlay if enabled
         lda signed
-        beq at_count
-        sei
+        beq at_count            ; not signed on: byte count
+        sei                     ; frames since the last receive (read with interrupts off)
         lda frames
         sec
         sbc last_rx
@@ -633,7 +671,7 @@ app_tick
         lda frames+1
         sbc last_rx+1
         cli
-        cmp #>1500
+        cmp #>1500              ; more than 30 s (1500 frames at 50 Hz)?
         bcc +
         lda frames
         sta last_rx
@@ -642,11 +680,13 @@ app_tick
         jmp net_ping
 +       rts
 at_count
+        lda st_hold             ; a sign-on refusal stays on the status line
+        bne +
         lda m_state
         cmp #M_ONLINE
-        beq +
-        rts
-+       lda frames
+        beq ++
++       rts
+++      lda frames              ; once a second (50 frames)
         sec
         sbc st_tmr
         cmp #50
@@ -654,7 +694,7 @@ at_count
         rts
 +       lda frames
         sta st_tmr
-        lda rx_count
+        lda rx_count            ; only if the count changed
         cmp st_last
         bne +
         lda rx_count+1
@@ -665,7 +705,7 @@ at_count
         sta st_last
         lda rx_count+1
         sta st_last+1
-        lda #0
+        lda #0                  ; "Online, N bytes received."
         sta sbuf
         lda #<s_st_count
         ldx #>s_st_count
@@ -681,12 +721,14 @@ at_count
         lda #<sbuf
         ldx #>sbuf
         jmp status_ax
-st_last  !word $ffff
+st_last  !word $ffff            ; the last count shown
+st_hold  !byte 0                ; 1: the status line keeps the server's answer (LOGIN_RESULT 0)
 
 s_st_online +pstr "CONNECT: signing on ..."
 s_st_count  +pstr "Online, "
 s_st_bytes  +pstr " bytes received."
 s_st_signon +pstr "Signing on ..."
+s_st_signup +pstr "New user: signing up ..."
 
 ; ---- string building --------------------------------------------------------------------------
 sbuf    !fill 64, 0             ; length-prefixed
@@ -710,7 +752,7 @@ sb_ps
 sb_ch
         phx
         ldx sbuf
-        cpx #63
+        cpx #63                 ; full (63): drop it
         bcs +
         inx
         sta sbuf,x
@@ -722,7 +764,7 @@ sb_ch
 sb_num
         lda #0
         sta u3                  ; a digit written yet
-        ldx #0
+        ldx #0                  ; X = power of ten index
 sn_dig  ldy #0                  ; digit = how often the power of ten fits
 -       lda u0
         sec
@@ -730,7 +772,7 @@ sn_dig  ldy #0                  ; digit = how often the power of ten fits
         sta u2
         lda u1
         sbc pow_h,x
-        bcc +
+        bcc +                   ; too big: the digit is done
         sta u1
         lda u2
         sta u0
@@ -743,7 +785,7 @@ sn_dig  ldy #0                  ; digit = how often the power of ten fits
         cpx #4                  ; leading zero: left out (but not the last digit)
         bne ++
 +       tya
-        ora #'0'
+        ora #'0'                ; ASCII digit
         jsr sb_ch
         sty u3
         lda #1
@@ -752,7 +794,7 @@ sn_dig  ldy #0                  ; digit = how often the power of ten fits
         cpx #5
         bne sn_dig
         rts
-pow_l   !byte <10000, <1000, <100, <10, <1
+pow_l   !byte <10000, <1000, <100, <10, <1  ; powers of ten, low and high bytes
 pow_h   !byte >10000, >1000, >100, >10, >1
 
 ; dbg_overlay: with DBG+5 set, every 10 frames the pointer's x,y in the top right corner
@@ -770,7 +812,7 @@ dbg_overlay
 +       lda frames
         sta ov_t
         lda #0
-        sta sbuf
+        sta sbuf                ; text: "x,y" in sbuf
         lda mouse_x
         sta u0
         lda mouse_x+1
@@ -794,7 +836,7 @@ dbg_overlay
         bcs +
         jsr sb_ch
         bra -
-+       jsr clip_push
++       jsr clip_push           ; draw on the whole screen at the top right
         jsr clip_full
         lda #<(SCR_W - 9 * 8 - 2)
         sta tx
@@ -802,7 +844,7 @@ dbg_overlay
         sta tx+1
         lda #2
         sta ty
-        lda #C_BLACK
+        lda #C_BLACK            ; black on white
         sta fgc
         lda #C_WHITE
         sta bgc
@@ -824,7 +866,7 @@ app_select_u
         lda w_id,x
         cmp #WIN_POPUP
         bne +
-        lda lp_mouse
+        lda lp_mouse            ; from the mouse (not the keyboard)
         beq ++
         jmp popup_select
 +       cmp #WIN_CONNECT
@@ -873,8 +915,8 @@ pb_text
         lda (sptr),y
         rts
 
-; pb_clear: the book list empty, nothing selected. Uses A, X, Y.
-pb_clear
+; pb_reset: the book list holds only the built-in entry, nothing selected. Uses everything.
+pb_reset
         lda #$ff
         sta pb_sel
         jsr pb_list
@@ -882,43 +924,97 @@ pb_clear
         lda #$ff
         sta g_vl,x
         sta g_vh,x
-        lda #1
-        sta g_dirty,x
         ldy g_st,x
         cpy #$ff
         beq +
-        lda #0
+        lda #0                  ; row count 0
         sta st_count,y
+        jmp pb_builtin          ; then the built-in entry
 +       rts
 
-; pb_add: the slot line in m_line ("d,NAME,HOST:PORT") as the next row. Uses everything.
+; pb_builtin: the built-in entry (the official MegaNet server) as the next row of the book
+; list: name, host row ("-" for its slot: it is not in the modem) and the row shown. It is
+; stored in the modem only by Save. Uses everything.
+PB_MAX = 16                     ; rows of the list: up to 15 of the modem's and the built-in
+pb_builtin
+        jsr pb_list
+        bcc pbb_out
+        ldy g_st,x
+        cpy #$ff
+        beq pbb_out
+        lda st_count,y
+        cmp #PB_MAX
+        bcs pbb_out
+        sta pa_r                ; the new row's number
+        inc                     ; one more row
+        sta st_count,y
+        sty pa_st
+        lda #<s_bi_name         ; name row
+        ldx #>s_bi_name
+        ldy #PB_NAME
+        jsr pbb_put
+        lda #<s_bi_host         ; host row
+        ldx #>s_bi_host
+        ldy #PB_HOST
+        jsr pbb_put
+        lda #<s_bi_row          ; the row shown
+        ldx #>s_bi_row
+        ldy #0
+        jsr pbb_put
+        jsr pb_list
+        lda #1                  ; redraw the list
+        sta g_dirty,x
+pbb_out rts
+; pbb_put: the length-prefixed string at A/X as row Y + pa_r of the book's store. Uses everything.
+pbb_put
+        sta wpiece
+        stx wpiece+1
+        tya
+        clc
+        adc pa_r
+        pha
+        ldy #0
+        lda (wpiece),y
+        sta wlen
+        inw wpiece
+        pla
+        ldx pa_st
+        jmp st_put
+s_bi_name +pstr "MegaNet"
+s_bi_host +pstr "-142.93.81.85:6400"
+s_bi_row  +pstr "MegaNet        142.93.81.85:6400"
+
+; pb_add: the slot line in m_line ("d,NAME,HOST:PORT") as the next row, before the built-in
+; entry (which moves down one row). Uses everything.
 pb_add
+        ldx #2                  ; the comma after the name
+-       inx
+        cpx m_line
+        beq +
+        lbcs pa_out             ; none: the line is not used
++       lda m_line,x
+        cmp #','
+        bne -
+        stx pa_c                ; pa_c = index of the comma
         jsr pb_list
         lbcc pa_out
         ldy g_st,x
         cpy #$ff
         lbeq pa_out
-        lda st_count,y
-        cmp #16
-        bcs pa_out
+        lda st_count,y          ; the built-in entry (the last row) gives up its row
+        beq +
+        dec
++       cmp #PB_MAX-1
+        lbcs pa_out
         sta pa_r
         inc
         sta st_count,y
         sty pa_st
-        ldx #2                  ; the comma after the name
--       inx
-        cpx m_line
-        beq +
-        bcs pa_out              ; none: the line is not used
-+       lda m_line,x
-        cmp #','
-        bne -
-        stx pa_c
         lda #<(m_line+3)        ; the name row
         sta wpiece
         lda #>(m_line+3)
         sta wpiece+1
-        txa
+        lda pa_c                ; its length: up to the comma
         sec
         sbc #3
         sta wlen
@@ -951,9 +1047,7 @@ pb_add
         jsr pa_host
         lda #0
         jsr pa_put
-        jsr pb_list
-        lda #1
-        sta g_dirty,x
+        jmp pb_builtin          ; the built-in entry after it again
 pa_out  rts
 pa_host ldx pa_c                ; sbuf += the host (after the comma)
 -       cpx m_line
@@ -975,33 +1069,33 @@ pa_put  clc                     ; sbuf as row A + pa_r
         pla
         ldx pa_st
         jmp st_put
-pa_r    !byte 0
-pa_st   !byte 0
-pa_c    !byte 0
+pa_r    !byte 0                 ; row number being filled
+pa_st   !byte 0                 ; its store
+pa_c    !byte 0                 ; index of the comma in m_line
 
 ; pb_pick: row u0 of the book picked (u1 bit 7: a double click): its host into the Server
 ; field, its name into the entry name; a double click connects. Uses everything.
 pb_pick
-        lda u1
+        lda u1                  ; double click flag
         sta pk_dbl
         lda u0
         sta pb_sel
-        clc
+        clc                     ; host row of the selected entry
         adc #PB_HOST
         jsr pb_row
-        ldy #2
+        ldy #2                  ; from the host (skip the digit)
         lda #CG_HOST
         jsr pk_put
         lda pb_sel
         clc
         adc #PB_NAME
         jsr pb_row
-        ldy #1
+        ldy #1                  ; name from the first character
         lda #CG_ENAME
         jsr pk_put
         lda pk_dbl
         bpl +
-        jmp ac_go
+        jmp ac_go               ; double click: connect
 +       rts
 pk_dbl  !byte 0
 ; pk_put: connect window gadget A <- LBUF from character Y on (shown again). Uses everything.
@@ -1014,7 +1108,7 @@ pk_put
         inc
         dey
         sta LBUF,y
-        tya
+        tya                     ; sptr = LBUF + Y
         clc
         adc #<LBUF
         sta sptr
@@ -1029,7 +1123,7 @@ pk_put
         lda #63
         jsr set_ps
         ldx gi
-        ldy #0
+        ldy #0                  ; caret to the end
         lda (gptr),y
         sta g_car,x
         lda #0
@@ -1041,25 +1135,28 @@ pk_g    !byte 0, 0
 ; its host row then, LBUF+1 = the slot digit). Uses everything.
 pb_same
         lda pb_sel
-        cmp #$ff
+        cmp #$ff                ; none selected
         beq ps_no
         clc
         adc #PB_HOST
         jsr pb_row
+        lda LBUF+1              ; the built-in entry has no slot: dialled by its host
+        cmp #'-'
+        beq ps_no
         lda #CG_HOST
         jsr pb_text
-        sta u6
+        sta u6                  ; length of the Server field
         inc
-        cmp LBUF
+        cmp LBUF                ; same length as the book's host?
         bne ps_no
         ldy u6
         beq ps_no
--       lda (sptr),y
+-       lda (sptr),y            ; same text?
         cmp LBUF+1,y
         bne ps_no
         dey
         bne -
-        sec
+        sec                     ; C = 1: yes
         rts
 ps_no   clc
         rts
@@ -1067,7 +1164,7 @@ ps_no   clc
 ; pb_save: Save: the Server field under the entry name, in the selected slot or the first
 ; free one. pb_delete: Delete: the selected slot cleared. Then the book again.
 pb_save
-        jsr pb_idle
+        jsr pb_idle             ; modem must be idle
         lbcc pv_out
         lda #CG_ENAME           ; a name of 1-20 characters without a comma
         jsr pb_text
@@ -1083,19 +1180,20 @@ pb_save
         lda #CG_HOST
         jsr pb_text
         beq pv_host
-        lda pb_sel              ; the slot: the selected one
+        lda pb_sel              ; the slot: the selected one (not the built-in entry)
         cmp #$ff
         beq +
         jsr pb_digit
-        bra pv_send
+        cmp #'-'
+        bne pv_send
 +       lda #'0'                ; or the first free one
         sta pv_d
 pv_try  jsr pb_list
         ldy g_st,x
         lda st_count,y
         sta pv_n
--       dec pv_n
-        bmi pv_free
+-       dec pv_n                ; rows left to check
+        bmi pv_free             ; all rows checked: slot is free
         lda pv_n
         clc
         adc #PB_HOST
@@ -1107,7 +1205,7 @@ pv_try  jsr pb_list
         lda pv_d
         cmp #'9'+1
         bcc pv_try
-        lda #<s_pb_full
+        lda #<s_pb_full         ; no slot free
         ldx #>s_pb_full
         jmp pb_note
 pv_free lda pv_d
@@ -1120,7 +1218,7 @@ pv_send jsr pb_cmd              ; "AT&Zd=" NAME "," HOST
         lda #CG_HOST
         jsr pb_text
         jsr uart_send_ps
-        bra pb_end
+        bra pb_end              ; send CR and wait
 pv_name lda #<s_pb_name
         ldx #>s_pb_name
         jmp pb_note
@@ -1128,21 +1226,27 @@ pv_host lda #<s_pb_host
         ldx #>s_pb_host
         jmp pb_note
 pv_out  rts
-pv_d    !byte 0
-pv_n    !byte 0
+pv_d    !byte 0                 ; digit being tried
+pv_n    !byte 0                 ; row counter
 
+; pb_delete: Delete: clear the selected slot in the modem (not the built-in entry). Uses everything.
 pb_delete
         jsr pb_idle
         bcc pv_out
         lda pb_sel
         cmp #$ff
         bne +
-        lda #<s_pb_pick
+        lda #<s_pb_pick         ; nothing selected
         ldx #>s_pb_pick
         jmp pb_note
 +       jsr pb_digit
-        jsr pb_cmd              ; "AT&Zd="
-pb_end  lda #13
+        cmp #'-'                ; the built-in entry stays
+        bne +
+        lda #<s_pb_bi
+        ldx #>s_pb_bi
+        jmp pb_note
++       jsr pb_cmd              ; "AT&Zd="
+pb_end  lda #13                 ; CR, then wait for the modem's answer
         jsr uart_send
         lda #M_CMD
         jmp m_wait
@@ -1172,7 +1276,7 @@ pb_cmd
 ; pb_idle: C = 1 if the modem takes commands now (not online, not dialling); else a note.
 ; The note is cleared. Uses everything.
 pb_idle
-        lda #<s_empty
+        lda #<s_empty           ; clear the note
         ldx #>s_empty
         jsr pb_note
         lda m_state
@@ -1187,9 +1291,10 @@ pb_idle
         rts
 
 s_atzset  +pstr "AT&Z"
-s_empty   !byte 0
+s_empty   !byte 0               ; empty string
 s_pb_full +pstr "The phone book is full."
-s_pb_name +pstr "Entry name: 1-20 characters, no comma."
+s_pb_name +pstr "Name: 1-20 characters, no comma."
 s_pb_host +pstr "The Server field is empty."
 s_pb_pick +pstr "Pick an entry first."
 s_pb_busy +pstr "Hang up first."
+s_pb_bi   +pstr "The built-in entry stays."

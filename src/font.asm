@@ -6,75 +6,75 @@
 ; -----------------------------------------------------------------------------
 
 ; GUI symbols (ASCII control codes 1-7)
-G_CHECK = 1
-G_CLOSE = 2
-G_UP    = 3
-G_DOWN  = 4
-G_DOT   = 5
-G_LEFT  = 6
-G_RIGHT = 7
+G_CHECK = 1                     ; check mark (ticked box)
+G_CLOSE = 2                     ; close box of a window
+G_UP    = 3                     ; scroll bar arrow up
+G_DOWN  = 4                     ; scroll bar arrow down
+G_DOT   = 5                     ; round dot (radio button)
+G_LEFT  = 6                     ; arrow left
+G_RIGHT = 7                     ; arrow right
 
 ; font_init: build FONT. Interrupts must be off. Maps the upper blocks 4 ($8000-$9FFF)
 ; to $2C000 for the copy and unmaps everything afterwards. Uses A, X, Y, Z (Z = 0 after).
 font_init
-        lda #0
+        lda #0                  ; A = X = 0 for the map's low offsets
         tax
         ldy #$40                ; upper offset $24000: $8000 -> $2C000, $9800 -> $2D800
         ldz #$12                ; map block 4, upper offset bits 19-16 = 2
-        map
-        eom
-        lda #<FONT
+        map                     ; apply the mapping
+        eom                     ; end of the map sequence
+        lda #<FONT              ; ptr = FONT, the destination
         sta ptr
         lda #>FONT
         sta ptr+1
         ldx #0                  ; X = ASCII code
-fi_code lda asciitab,x
-        bmi fi_own
+fi_code lda asciitab,x          ; the glyph source for this code
+        bmi fi_own              ; bit 7 set: one of our own glyphs
         sta ptr2                ; ROM glyph: $9800 + screen code * 8
-        lda #0
+        lda #0                  ; high byte of screen code * 8 starts at 0
         sta ptr2+1
-        asl ptr2
+        asl ptr2                ; ptr2 = screen code * 8 (three shifts)
         rol ptr2+1
         asl ptr2
         rol ptr2+1
         asl ptr2
         rol ptr2+1
-        clc
+        clc                     ; add the ROM base $9800
         lda ptr2+1
         adc #$98
         sta ptr2+1
-        bra fi_copy
+        bra fi_copy             ; copy it
 fi_own  and #$7f                ; own glyph n: own_glyphs + n * 8
+        asl                     ; times 8
         asl
         asl
-        asl
-        clc
+        clc                     ; add the table's base
         adc #<own_glyphs
         sta ptr2
         lda #>own_glyphs
         adc #0
         sta ptr2+1
-fi_copy ldy #0
+fi_copy ldy #0                  ; copy the 8 bytes of one glyph
 -       lda (ptr2),y
         sta (ptr),y
         iny
         cpy #8
         bne -
-        clc
+        clc                     ; destination += 8
         lda ptr
         adc #8
         sta ptr
         bcc +
         inc ptr+1
-+       inx
++       inx                     ; next code, all 128 (bit 7 ends the loop)
         bpl fi_code
         lda #0                  ; unmap
         tax
         tay
         taz
-        map
+        map                     ; apply the unmap
         eom
-        rts
+        rts                     ; return, Z = 0
 
 ; ASCII code -> ROM screen code (lower-case set), or $80 + own glyph number
 asciitab
@@ -88,6 +88,7 @@ asciitab
         !for c, 1, 26 { !byte c }                        ; a-z
         !byte $8c, $8d, $8e, $8f, $90                    ; { | } ~ DEL (block)
 
+; own glyphs, 8 bytes each, top row first, bit 7 = leftmost pixel; numbered as in asciitab
 own_glyphs
         !byte $00, $00, $00, $00, $00, $00, $00, $00     ; 0 blank
         !byte $00, $01, $03, $06, $cc, $78, $30, $00     ; 1 check mark

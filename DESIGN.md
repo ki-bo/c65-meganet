@@ -44,8 +44,10 @@ server-src/meganet/protocol.py, read as documentation).
   `font.asm`), LBUF $0C00, the rows gadgets' drawn state $0C80-$0DF9 and $0F06-$0FC2 (per gadget: top row high
   byte, drawn top, rows, selection, thumb, changed rows), pointer sprites $0E00 (pointers $0FF8, matrix $0800),
   debug mailbox $0F00-$0F05 (cleared at the start), receive ring $1000-$1FFF, program $2001-$7FFF (it ends at
-  $7931: 1742 bytes free), menu labels $0400, window and gadget tables $C000, menu tables $C700, frame
-  buffer $C800 (2 KB), gadget texts $E000 (63 x 128). Bank 1: eleven 4 KB row stores, eight at $10000-$17FFF and
+  $7E1C: 484 bytes free), menu labels $0400, window tables $C000 (with the windows waiting to be drawn $C060
+  and the occlusion pieces $C068; the next list at $0E80), window titles $C100, gadget tables $C300 (63 bytes
+  each, every $40), menu tables $C700 (40 bytes each), frame buffer $C800 (2 KB), gadget texts $E000
+  (63 x 128). The build checks that no table runs into the next (main.asm). Bank 1: eleven 4 KB row stores, eight at $10000-$17FFF and
   three at $1C000-$1EFFF (above plane 1, below the colour RAM): a list box 64 rows of 63 characters, a drop-down
   128 rows of 31, an edit area 32 lines of 63 (mapped at $8000 while used), a text view its packed line ring.
 - Text view lines: a packed ring per view, reached by DMA only (`ring.asm`): a table of N line offsets (3 bytes
@@ -74,11 +76,17 @@ server-src/meganet/protocol.py, read as documentation).
   15 000 DMA cycles plus 60 list fetches now, so several times faster even with the bitplane fetches taking bus
   cycles.
 - Windows: frame and title bar as the protocol counts them (client area at x+4, y+14); z-order list, redraw of a
-  rectangle = desktop and every window back to front clipped to it; a gadget of the top window is drawn alone.
-  Kinds: label, button, text box, password, check box, radio, group line, list box, text view, progress,
+  rectangle = desktop and every window back to front clipped to it, each only where nothing drawn after it
+  covers it (occlusion: its rectangle minus the windows above, the toast and the bar, at most 4 pieces per
+  rectangle taken away, 16 pieces at most, else the whole rectangle), so no pixel is drawn twice; a gadget of
+  the top window is drawn alone. A server window is shown at WIN_DONE (on top, taking input at once) but drawn
+  at the next quiet moment, once the server has been silent for 2 frames (at most 16 frames after the first
+  such window): a burst of windows is drawn once, in its final order, each with occlusion.
+  Gadget texts are clipped to the gadget's rectangle. Kinds: label, button, text box, password, check box, radio,
+  group line, list box, text view, progress,
   drop-down, edit area; images are grey placeholders.
 - Drop-down: the selected row and an arrow box; a click or SPACE opens a pop-up list (client window $F2 under it,
-  or as high as the bar, up to 10 rows and a scroll bar) sharing the drop-down's store; a click on a row or
+  or as high as the bar; a bare window: a 2-pixel frame, no title bar, the rows right under the frame; up to 10 rows and a scroll bar) sharing the drop-down's store; a click on a row or
   RETURN picks it (SELECT at once), ESC or a press beside it closes it. UP / DOWN on the focused drop-down pick
   the row above / below directly.
 - Edit area: up to 32 lines of (w - 17) / 8 columns (at most 63); typing wraps at the last space (the word goes
@@ -98,14 +106,15 @@ server-src/meganet/protocol.py, read as documentation).
   SET_VALUE), with d below the visible rows, copies the text area's plane 0 up or down by d * 8 lines with DMAgic
   COPY in XY mode (only the rows that stay), then draws only the rows that became free and the thumb (its old
   place grey, the new box). Plane 0 only: inside the white text area black is 0 and white is 1, plane 1 is 0;
-  glyphs on white go to plane 0 alone. A copy upwards runs top down; downwards both pointers count down from the
-  block's last byte (the F018B's S_DIR and D_DIR bits), so the overlap is safe. At most 128 bytes a COPY job
+  glyphs on white go to plane 0 alone. A copy upwards runs top down; downwards it runs in pieces of at most the
+  distance moved, from the bottom piece up, each top down, so no piece reads a line already written (no job
+  counts down: a counting-down side in XY mode is not relied on). At most 128 bytes a COPY job
   (two bus cycles a byte, so a job takes about as long as a 256-byte FILL). The full byte columns go by DMA; the
   partial edge bytes at both ends go through the DAT port under their masks, so the frame, the scroll bar's arrows
   and thumb and anything beside the gadget stay. A list's navy selection bar (colour 3) is the only plane-1
   content there: it is never copied; its old and new rows are filled white or navy again and drawn. LIST_ROWS
   redraws only the rows it changed, a selection change only the old and the new row. A whole repaint comes for a
-  jump of a page or more, a window that is not on top (another covers or clips it), an open menu, a toast over
+  jump of a page or more (or of 16 rows or more: the copy's line offset is a signed byte), a window that is not on top (another covers or clips it), an open menu, a toast over
   the gadget, or a change that is not a move (SET_TEXT, flags). A draw that was cut off keeps the drawn state only
   while it still matches the screen. Edit areas and drop-downs always repaint whole.
 - Input: raster interrupt at line 252 scans the keyboard (C65 column 8 through port E, CAPS LOCK, repeat after
@@ -115,7 +124,7 @@ server-src/meganet/protocol.py, read as documentation).
   taken during it.
 - 1351 reading (behaves like BASIC's MOUSE ON, own code): the port stays selected from the end of one frame's work to the
   next frame's POT read (the keyboard scan in between re-selects it at its end); one reading a frame in SLOW;
-  movement = (new - old) mod 128 as -64..63, -1..1 ignored as noise, halved, applied in full, no acceleration; one step
+  movement from (new - old) mod 128 by a 128-byte table with MOUSE ON's steps (0..63 halved, -64..-3 to the half of the odd value beside it, -2..1 none), applied in full, no acceleration; one step
   = one sprite pixel (2 screen pixels) across, one line down. Pointer: sprites 0/1, X = 24 + x / 2 (320 grid),
   Y = 50 + y, the arrow's tip at sprite pixel 0,0.
 - Debug mouse mailbox at $0F00 (bank 0), for `c65 poke`: +0/+1 x (0-639, little-endian), +2 y (0-199), +3 buttons
@@ -129,11 +138,17 @@ server-src/meganet/protocol.py, read as documentation).
   still holds the selected phone book entry's host), CONNECT within 60 s (the LF after its CR is dropped).
 - Phone book (kept by the modem): at the start `ATZ`, after its OK `AT&Z?`; each answer line `n,NAME,HOST:PORT`
   becomes a row of the connect window's list ("NAME  HOST:PORT"; slot and host kept in hidden rows of the list's
-  store), OK ends it; ERROR (a modem without a book) or no answer within 3 s leaves it empty with a note. A click
-  on a row puts its host into the Server field and its name into "Entry name", a double click connects. Save
-  sends `AT&Zn=NAME,HOST` (the selected slot, else the first free one; NAME 1-20 characters, no comma), Delete
-  `AT&Zn=` for the selected slot; then `AT&Z?` again. Both only while the modem is idle (not online).
-- Connect window (600 x 144 at 16,36): Server, Screen name, Password, the port-2 check box, Connect / Hang up,
+  store), OK ends it; ERROR (a modem without a book) or no answer within 3 s leaves only the built-in entry, with
+  a note. The built-in entry "MegaNet  142.93.81.85:6400" (the official server; its address from the official
+  client disk, port 6400 as fixed in that client) is always the list's last row, after the modem's entries, also
+  with a modem that has no book; it is not in the modem (its hidden slot is "-"). A click on a row puts its host
+  into the Server field and its name into "Entry name", a double click connects (a modem entry by `ATDSn`, the
+  built-in one by `ATD142.93.81.85:6400`). Save sends `AT&Zn=NAME,HOST` (the selected slot, else the first free
+  one, also when the built-in entry is selected: that is how it gets into the modem; NAME 1-20 characters, no
+  comma), Delete `AT&Zn=` for the selected slot (not for the built-in entry: a note); then `AT&Z?` again. Both
+  only while the modem is idle (not online).
+- Connect window (600 x 144 at 16,36): Server, Screen name, Password, the port-2 check box, New User / Connect /
+  Hang up,
   status and RAM expansion lines on the left; the phone book list, Entry name, Save / Delete and the book's note on
   the right. Two help lines under Server say what the modem dials (host, host:port, [IPv6]:port, port 23 if none,
   a single digit 0-9 a book slot; it also skips spaces and a leading T or P), two under Save how saving works. Result lines skip non-ASCII bytes (the modem's RFC 2217 probe). Hang up / ESC:
@@ -142,10 +157,16 @@ server-src/meganet/protocol.py, read as documentation).
   LOGIN_RESULT, WIN_OPEN/GADGET/WIN_DONE/WIN_CLOSE, SET_TEXT, SET_VALUE, LIST_ROWS, APPEND, FOCUS, SET_FLAGS,
   ALERT, MENU, PONG) are collected (2 KB at most) and dispatched, all others skipped by length. After CONNECT the
   client sends HELLO, then LOGIN with the connect window's name and password; on success the connect window is
-  hidden and the menu bar appears. A window is shown at WIN_DONE. Clicks send the window's text boxes as VALUE,
+  hidden and the menu bar appears; a refusal stays on the status line with the line still open (Connect signs on
+  again). New User dials the same way, then sends LOGIN with flags bit 0 and an empty name and password: the
+  server runs its sign-up wizard as an ordinary modal window (window 20, six steps: text and password boxes,
+  drop-downs, an edit area, a text view, a check box, Back / Next / Cancel / OK). Cancel or its close box (ESC)
+  gives LOGIN_RESULT 0 "Sign-up cancelled." with the connection kept; OK gives LOGIN_RESULT 1 and the usual
+  sign-on. A window is shown at WIN_DONE (drawn at the next quiet moment, see Windows). Clicks send the window's text boxes as VALUE,
   then CLICK; list rows SELECT (bit 15 for a double click within half a second); a close box WIN_CLOSED (the
   window closes at once); menu items MENU_PICK; PING after 30 s without data. NO CARRIER in the data or a hang-up
-  ends the session: the server's windows go, the connect window returns with the reason.
+  ends the session: the server's windows go (also before sign-on, the wizard's), the connect window returns
+  with the reason.
 - Menu bar: the client's "MegaNet" title with "My Account..." (MENU_PICK $22) and "Hang up", then the server's
   MENU entries. File Library, Games, Art Gallery, SID Music and Internet ($13-$16, $19) are not sent: an alert
   says this client cannot show them. Keys: F1 opens (or
@@ -160,14 +181,18 @@ server-src/meganet/protocol.py, read as documentation).
   DOWN with RIGHT SHIFT, so SHIFT cannot make a page), HOME the first line, CLR (SHIFT HOME) the last. While a text
   box or button has the focus, line and page keys go to the window's first text view (the chat view), else UP /
   DOWN to its first list box, ESC closes the top window (alert, a server window
-  with a close box; on the connect window: hang up), F5 brings the bottom window to the top, F7 hangs up.
-  When a server window is shown, typed-ahead keys are dropped and the keyboard is ignored until every key is up.
+  with a close box; on the connect window while it is shown and not signed on: hang up; signed on with no server
+  window: nothing), F5 brings the bottom window to the top, F7 hangs up.
+  A gadget of a window that is not shown (the hidden connect window, a server window before WIN_DONE) takes no
+  keys. When a server window is shown, typed-ahead keys are dropped and the keyboard is ignored until every key is up.
   Alerts are modal boxes with up to four wrapped lines and OK.
 - `tools/emu.py`: a rough desk check of the program's own logic (CPU from a 65CE02 reference model, $C65_REF_TOOLS, MAP,
   planes, DAT, DMAgic FILL/COPY (bus cycles counted as on the F018B), raster IRQ, keyboard, 1351, UART with a fake
   modem that dials 127.0.0.1 and keeps a phone book, the RAM expansion at $D0A0 / $400000 (EMU_REC=0: none))
   writing screenshots, colour counts, frame and cycle counts and the cycles inside one routine (EMU_PROF); not
-  evidence about the machine.
+  evidence about the machine. Guards (EMU_GUARD): a write to the menu tables from outside menu.asm, any DMA or
+  DAT write below the picture's last line, and a main-loop pass with the clip or rectangle stack not empty are
+  reported with the PC. rxhold:1 / rxhold:0 holds the server's bytes back and lets them come as one burst.
 
 ## Areas surveyed (local server, bob and sysop)
 

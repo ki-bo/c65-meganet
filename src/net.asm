@@ -9,23 +9,28 @@
 CLIENT_BUILD = 1
 
 signed  !byte 0                 ; 1 once LOGIN_RESULT said yes
+LOGIN_NEW = $01                 ; LOGIN flags bit 0: a new user
+login_fl !byte 0                ; the flags of the next LOGIN (New User: LOGIN_NEW)
 last_rx !word 0                 ; frame count of the last byte from the server
 nc_i    !byte 0                 ; how much of "NO CARRIER" + CR has been seen
 
 ; net_reset: a new connection: deframer at a frame's start. Uses A.
 net_reset
         lda #0
-        sta dfs
+        sta st_hold             ; status line no longer held
+        sta dfs                 ; deframer at the start of a frame
         sta nc_i
         sta signed
         rts
 
 ; on_data: A = a byte from the server (modem online).
+; on_data: hook from the modem: A = a byte received online. Watches for "NO CARRIER" + CR, then feeds the
+; byte to the deframer (state dfs: 0 length low, 1 length high, 2 type, 3 payload). Uses everything.
 on_data
         inw rx_count
         pha
         lda frames
-        sta last_rx
+        sta last_rx             ; time of the last byte from the server
         lda frames+1
         sta last_rx+1
         pla
@@ -33,15 +38,15 @@ on_data
         cmp s_nc,x
         bne +
         inx
-        stx nc_i
+        stx nc_i                ; matched one more character
         cpx #11
         bne ++
-        lda #M_IDLE
+        lda #M_IDLE             ; all 11 seen: the carrier is gone
         sta m_state
         lda #<s_nocarrier
         ldx #>s_nocarrier
         jmp on_offline
-+       ldx #0
++       ldx #0                  ; no match: restart, this byte may be the first "N"
         cmp s_nc
         bne +
         inx
@@ -55,9 +60,9 @@ on_data
         beq df_type
         bbs0 dskip,df_cnt       ; payload
         ldy #0
-        sta (dwp),y
+        sta (dwp),y             ; payload byte into FBUF
         inw dwp
-df_cnt  dew dlen
+df_cnt  dew dlen                ; one byte less to come
         bne df_out
         lda #0                  ; frame complete
         sta dfs
@@ -79,14 +84,14 @@ df_type sta dtype
         lda #>FBUF
         sta dwp+1
         lda #1
-        sta dskip
+        sta dskip               ; skipped unless we take it
         lda dlen+1              ; too long for the buffer: skipped
         cmp #>FBUF_MAX
         bcs +
         jsr handler             ; a type we handle?
         bcc +
         lda #0
-        sta dskip
+        sta dskip               ; handled: collect the payload
 +       lda dlen
         ora dlen+1
         bne +
@@ -105,7 +110,7 @@ s_nc    !text "NO CARRIER"
 handler
         ldx #0
 -       lda h_type,x
-        beq +
+        beq +                   ; end of the table
         cmp dtype
         beq ++
         inx
@@ -128,6 +133,8 @@ dispatch
         pha
         rts                     ; to the handler (address - 1 pushed)
 
+; handler table: h_type = the frame types handled (0 ends it); h_lo / h_hi = the handlers' addresses - 1
+; (for the RTS jump in dispatch), low and high bytes, in h_type order
 h_type  !byte $01, $02, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $1a, $1c, $1d, $1e, 0
 h_lo    !byte <(m_hello-1), <(m_login-1), <(m_winopen-1), <(m_winclose-1), <(m_gadget-1)
         !byte <(m_settext-1), <(m_setvalue-1), <(m_listrows-1), <(m_append-1), <(m_focus-1)
@@ -162,7 +169,7 @@ rd_ps
         ldy #0
         lda (fp),y
         sec
-        adc fp
+        adc fp                  ; fp += length + 1
         sta fp
         bcc +
         inc fp+1
@@ -185,14 +192,14 @@ rd_wg
 ++      rts
 
 ; ---- sending ---------------------------------------------------------------------------------
-tx_n    !byte 0
-tx_buf  !fill 256, 0
+tx_n    !byte 0                 ; bytes in tx_buf
+tx_buf  !fill 256, 0            ; the frame being built: u16 length, type, payload
 
 ; tx_begin: a new frame of type A. Uses A.
 tx_begin
-        sta tx_buf+2
+        sta tx_buf+2            ; the type
         lda #3
-        sta tx_n
+        sta tx_n                ; length bytes filled in by tx_end
         rts
 ; tx_u8: append A. Keeps A, Y. Uses X.
 tx_u8
@@ -206,7 +213,7 @@ tx_ps
         lda (sptr),y
         tay
         iny
-        sty u7
+        sty u7                  ; length byte + characters
         ldy #0
 -       lda (sptr),y
         jsr tx_u8
@@ -221,7 +228,7 @@ tx_end
         bne +
         sec
         lda tx_n
-        sbc #2
+        sbc #2                  ; length = type + payload
         sta tx_buf
         lda #0
         sta tx_buf+1
@@ -235,15 +242,15 @@ tx_end
 
 ; send_hello: HELLO with protocol 1, our build, caps 0, our name.
 send_hello
-        lda #$80
+        lda #$80                ; HELLO
         jsr tx_begin
-        lda #1
+        lda #1                  ; protocol 1
         jsr tx_u8
         lda #<CLIENT_BUILD
         jsr tx_u8
         lda #>CLIENT_BUILD
         jsr tx_u8
-        lda #0
+        lda #0                  ; caps 0
         jsr tx_u8
         lda #<s_client
         sta sptr
@@ -253,22 +260,32 @@ send_hello
         jmp tx_end
 s_client +pstr "C65 MegaNet"
 
-; send_login: LOGIN with the connect window's screen name and password.
+; send_login: LOGIN (u8 flags, str name, str password) with the connect window's screen name
+; and password; for New User (login_fl = LOGIN_NEW) the flag and an empty name and password,
+; which starts the server's sign-up wizard.
 send_login
-        lda #$89
+        lda #$89                ; LOGIN
         jsr tx_begin
-        lda #0
+        lda login_fl
         jsr tx_u8
-        jsr connect_slot
+        lda login_fl
+        beq +
+        lda #0                  ; new user: two empty strings
+        jsr tx_u8
+        jsr tx_u8
+        lda #<s_st_signup
+        ldx #>s_st_signup
+        bra ++
++       jsr connect_slot
         lda #CG_NAME
         jsr cfield
-        jsr tx_ps
+        jsr tx_ps               ; screen name
         lda #CG_PASS
         jsr cfield
-        jsr tx_ps
+        jsr tx_ps               ; password
         lda #<s_st_signon
         ldx #>s_st_signon
-        jsr status_ax
+++      jsr status_ax
         jmp tx_end
 ; cfield: A = gadget id of the connect window (wi) -> sptr = its text. Uses A, X.
 cfield
@@ -287,7 +304,7 @@ net_click
         lda g_win,x
         sta wi
         lda gi
-        pha
+        pha                     ; keep the clicked gadget
         ldx #0
 -       lda g_win,x
         cmp wi
@@ -299,7 +316,7 @@ net_click
         bne +
 nc_val  phx
         stx gi
-        lda #$82
+        lda #$82                ; VALUE
         jsr tx_begin
         jsr tx_wg
         jsr g_buf
@@ -321,7 +338,7 @@ nc_val  phx
         jsr send_texts
         pla
         sta gi
-        lda #$81
+        lda #$81                ; CLICK
         jsr tx_begin
         jsr tx_wg
         jmp tx_end
@@ -331,10 +348,10 @@ tx_wg
         ldx gi
         lda g_win,x
         tax
-        lda w_id,x
+        lda w_id,x              ; the server's window id
         jsr tx_u8
         ldx gi
-        lda g_id,x
+        lda g_id,x              ; the server's gadget id
         jmp tx_u8
 
 ; net_select: gadget gi: SELECT with its value (check box) or sel_index (list).
@@ -343,9 +360,9 @@ net_select
         lda g_vl,x
         sta u0
         lda g_vh,x
-        sta u1
+        sta u1                  ; u1:u0 = the value
 net_select_u
-        lda #$83
+        lda #$83                ; SELECT
         jsr tx_begin
         jsr tx_wg
         lda u0
@@ -356,7 +373,7 @@ net_select_u
 
 ; net_closed: the close box of server window wi: WIN_CLOSED, and the window goes.
 net_closed
-        lda #$86
+        lda #$86                ; WIN_CLOSED
         jsr tx_begin
         ldx wi
         lda w_id,x
@@ -368,7 +385,7 @@ net_closed
 ; net_pick: MENU_PICK of A.
 net_pick
         pha
-        lda #$85
+        lda #$85                ; MENU_PICK
         jsr tx_begin
         pla
         jsr tx_u8
@@ -376,14 +393,16 @@ net_pick
 
 ; net_ping: PING.
 net_ping
-        lda #$8f
+        lda #$8f                ; PING
         jsr tx_begin
         jmp tx_end
 
 ; ---- the server's messages ------------------------------------------------------------------------
+; m_hello: the server's HELLO: answer with the LOGIN.
 m_hello
         jmp send_login
 
+; m_login: LOGIN_RESULT: u8 ok, str message.
 m_login
         jsr rd8
         pha
@@ -401,7 +420,9 @@ m_login
 ++      jsr menu_reset
         jsr redraw_all
         jmp focus_top
-+       lda sptr                ; refused: the reason on the status line
++       lda #1                  ; refused (or sign-up cancelled): the reason on the status
+        sta st_hold             ; line, kept there (connected still: Connect or New User)
+        lda sptr
         ldx sptr+1
         jmp status_ax
 
@@ -426,6 +447,7 @@ m_winopen
         jsr rd8
         sta p_h
         jsr rd8
+        and #$7f                ; (bit 7 is the client's own WF_BARE)
         sta p_fl
         ; keep it on the screen: x + w + 8 <= 640, 11 <= y, y + h + 18 <= 200
         clc
@@ -434,12 +456,12 @@ m_winopen
         sta u0
         lda p_x+1
         adc p_w+1
-        sta u1
+        sta u1                  ; u1:u0 = x + w
         lda u0
         cmp #<(SCR_W-8+1)
         lda u1
         sbc #>(SCR_W-8+1)
-        bcc +
+        bcc +                   ; fits
         sec                     ; x = 632 - w
         lda #<(SCR_W-8)
         sbc p_w
@@ -448,7 +470,7 @@ m_winopen
         sbc p_w+1
         sta p_x+1
         bcs +
-        lda #0
+        lda #0                  ; wider than the screen: x = 0
         sta p_x
         sta p_x+1
 +       lda p_h
@@ -464,14 +486,14 @@ m_winopen
 ++      lda p_y
         cmp #MENU_H
         bcs +
-        lda #MENU_H
+        lda #MENU_H             ; below the menu bar at least
         sta p_y
 +       jsr win_new
         bcs +
         jsr rd_ps
         jsr w_title_ptr
         lda #63
-        jmp set_ps
+        jmp set_ps              ; copy the title (at most 63 characters)
 +       rts
 
 m_winclose
@@ -488,7 +510,7 @@ m_gadget
         jsr rd8
         jsr win_find
         bcs +
-        rts
+        rts                     ; unknown window
 +       stx wi
         jsr rd8
         sta p_id
@@ -512,15 +534,15 @@ m_gadget
         jsr gad_free
 +       jsr gad_new
         bcc +
-        rts
+        rts                     ; no room for another gadget
 +       jsr rd_ps
         jsr g_buf
         lda #127
-        jsr set_ps
+        jsr set_ps              ; copy the text (at most 127 characters)
         ldx gi
         ldy #0
         lda (gptr),y
-        sta g_car,x
+        sta g_car,x             ; caret at the end of the text
         lda g_kind,x
         cmp #K_LISTBOX
         beq +
@@ -530,7 +552,7 @@ m_gadget
         beq mg_edit
         cmp #K_TEXTVIEW
         bne ++
-        jmp st_alloc
+        jmp st_alloc            ; a text view gets its line store
 +       lda #$ff                ; list, drop-down: nothing selected
         sta g_vl,x
         sta g_vh,x
@@ -546,7 +568,7 @@ mg_edit lda #0                  ; edit area: caret at line 0, column 0
 m_settext
         jsr rd_wg
         bcs +
-        rts
+        rts                     ; unknown window or gadget
 +       jsr rd_ps
         ldx gi
         lda g_kind,x
@@ -573,8 +595,9 @@ m_settext
         lda (gptr),y
         sta g_car,x
         lda #0
-        sta g_scr,x
+        sta g_scr,x             ; scrolled back to the start
         jsr needtext_dirty
+; st_dirty: mark gadget gi for redraw. Uses A, X.
 st_dirty
         ldx gi
         lda #1
@@ -590,7 +613,7 @@ m_setvalue
         ldy gi
         sta g_vl,y
         txa
-        sta g_vh,y
+        sta g_vh,y              ; the value, 16 bits
         lda g_kind,y
         cmp #K_LISTBOX          ; a list: the selection, the cheap redraw may do
         bne +
@@ -619,18 +642,18 @@ m_listrows
         beq +
         cmp #K_DROPDOWN
         beq +
-        rts
+        rts                     ; not a list
 +       jsr rd16
         sta v0
-        stx v1
+        stx v1                  ; v1:v0 = total rows
         jsr rd16
-        sta v2
+        sta v2                  ; v2 = first row sent
         cpx #0
         beq +
         lda #$c0                ; first past 255: none kept
         sta v2
 +       jsr rd8
-        sta v3
+        sta v3                  ; v3 = number of rows
         jmp list_rows
 
 ; APPEND: u8 win, u8 gid, str line
@@ -670,9 +693,19 @@ m_windone
         rts
 +       stx wi
         jsr key_hold            ; the key that led here does not reach the new window
-        jsr win_show
+        ldx wi                  ; shown now (on top, takes input), drawn at the next quiet
+        lda #1                  ; moment (pend_draw): a burst of windows is drawn once
+        sta w_done,x
+        sta w_pend,x
+        lda pend_on
+        bne +
+        inc pend_on
+        lda frames
+        sta pend_t
++       jsr z_top               ; on top of the window order
         jmp focus_top
 
+; m_pong: PONG: nothing to do.
 m_pong
         rts
 
@@ -688,13 +721,13 @@ m_setflags
 
 ; ALERT: u8 icon, str title, str text
 m_alert
-        jsr rd8
-        jsr rd_ps
+        jsr rd8                 ; the icon is ignored
+        jsr rd_ps               ; title
         lda sptr
         sta v4
         lda sptr+1
         sta v5
-        jsr rd_ps
+        jsr rd_ps               ; text
         jmp alert_open          ; title at v4/v5, text at sptr
 
 ; MENU: u8 n, n x (u8 id, u8 parent, str label)

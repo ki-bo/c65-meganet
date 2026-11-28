@@ -36,16 +36,19 @@ bas_end !word 0
 !if * > ENTRY { !error "BASIC stub overlaps ENTRY" }
         !fill ENTRY - *, 0
 
+; entry: start-up after the BASIC SYS. Sets up the machine, the screen, the sprites, the keyboard and mouse
+; port, the UART and the raster interrupt, opens the connect window, then falls into main_loop.
+; Never returns. Uses everything.
 entry
-        sei
+        sei                     ; no interrupts until everything is set up
         cld
         see                     ; 8-bit stack in page 1
         ldy #$01
-        tys
+        tys                     ; stack page = $01
         ldx #$ff
-        txs
+        txs                     ; stack pointer to the top
         lda #0                  ; base-page variables start at 0
-        ldx #$7d
+        ldx #$7d                ; clear $02-$7F
 -       sta $02,x
         dex
         bpl -
@@ -56,33 +59,33 @@ entry
         lda #$7f                ; CIA interrupts off
         sta $dc0d
         sta $dd0d
-        lda $dc0d
+        lda $dc0d               ; read to clear any pending flags
         lda $dd0d
         lda #$a5                ; VIC-III registers on
         sta $d02f
         lda #$96
-        sta $d02f
+        sta $d02f               ; (the second key unlocks VIC-III)
         lda #0                  ; no MAP, base page 0
         tax
         tay
-        taz
+        taz                     ; Z = 0 for the whole program
         map
         eom
-        tab
-        lda #$07
+        tab                     ; B = 0
+        lda #$07                ; CPU port: data direction register
         sta $00
         lda #$35                ; RAM everywhere, I/O at $D000
         sta $01
         lda #0
         sta $d030               ; no ROM banking
-        sta $d01a
+        sta $d01a               ; no raster interrupt yet
         lda #$0f
-        sta $d019
+        sta $d019               ; clear pending VIC interrupt flags
         lda #<nmi_entry         ; vectors
         sta $fffa
         lda #>nmi_entry
         sta $fffb
-        lda #<entry
+        lda #<entry             ; reset vector = the entry point
         sta $fffc
         lda #>entry
         sta $fffd
@@ -91,9 +94,9 @@ entry
         lda #>irq_entry
         sta $ffff
         jsr font_init           ; (this code lies below $8000: the copy maps $8000-$9FFF)
-        jsr init_rowtab
-        jsr gui_init
-        jsr clip_full
+        jsr init_rowtab         ; row address table
+        jsr gui_init            ; empty window and gadget tables
+        jsr clip_full           ; clip rectangle = the whole screen
         ; screen: 640x200, bitplanes 0 ($08000) and 1 ($18000), FAST
         lda #$1b
         sta $d011
@@ -102,13 +105,13 @@ entry
         lda #$20                ; matrix $0800: sprite pointers at $0FF8
         sta $d018
         lda #$03
-        sta $d032
+        sta $d032               ; bitplane enable: planes 0 and 1
         lda #$88
-        sta $d033
+        sta $d033               ; plane 0 at $08000, plane 1 at $18000 (bit-plane address registers)
         sta $d034
         lda #0
         sta $d03b               ; no complement
-        sta $d020
+        sta $d020               ; border and background black
         sta $d021
         ldx #3                  ; palette 0-3, in RAM ($D030 PAL)
 -       lda pal_r,x
@@ -124,7 +127,7 @@ entry
         lda #$d0                ; H640, FAST, BPM
         sta $d031
         ; pointer sprites: 0 white fill over 1 black outline
-        ldx #127
+        ldx #127                ; two sprites of 64 bytes
 -       lda spr_img,x
         sta SPR_DATA,x
         dex
@@ -137,44 +140,46 @@ entry
         sta $d027
         lda #C_BLACK
         sta $d028
-        lda #0
+        lda #0                  ; no multicolour, no expansion, sprites in front
         sta $d01c
         sta $d017
         sta $d01d
         sta $d01b
         lda #$03
-        sta $d015
+        sta $d015               ; both pointer sprites on
         ; keyboard and mouse port
-        lda #$ff
+        lda #$ff                ; CIA-A port A: all outputs (keyboard columns, mouse port select)
         sta $dc02
-        lda #0
+        lda #0                  ; port B: all inputs (keyboard rows)
         sta $dc03
         lda mouse_sel
-        sta $dc00
+        sta $dc00               ; select the mouse port
         jsr uart_init
         jsr rec_probe           ; the RAM expansion, before any text view takes a ring
         ; raster interrupt below the picture
         lda #252
         sta $d012
         lda #$1b
-        sta $d011
+        sta $d011               ; (bit 8 of the raster compare = 0)
         lda #$01
-        sta $d01a
+        sta $d01a               ; raster interrupt on
         lda #$0f
         sta $d019
         jsr redraw_all
-        jsr connect_open
-        cli
+        jsr connect_open        ; the connect window
+        cli                     ; interrupts on
         jsr modem_init          ; ATZ, then the modem's phone book
 
+; main_loop: poll the modem, handle the key, then the mouse, then the periodic ticks; redraw dirty
+; windows when the receive ring is empty (or every 16 frames while data keeps coming).
 main_loop
-        jsr modem_poll
+        jsr modem_poll          ; bytes from the UART
         jsr key_get
-        bcc +
+        bcc +                   ; no key
         pha
-        jsr menu_key
+        jsr menu_key            ; the menu bar sees the key first
         pla
-        bcs +
+        bcs +                   ; C = 1: the menu used it
         jsr gui_key
 +       jsr gui_mouse
         jsr sb_tick             ; a held scroll arrow repeats, a held thumb follows
@@ -183,11 +188,11 @@ main_loop
         jsr app_tick
         lda rxt                 ; nothing waiting in the ring: draw what changed
         cmp irq_rxh
-        bne +
+        bne +                   ; ring not empty
         lda rxt+1
         cmp irq_rxh+1
         bne +
-        jsr flush_dirty
+        jsr flush_dirty         ; ring empty: draw what changed
         bra main_loop
 +       lda frames              ; or at least every 16 frames
         and #$0f
@@ -227,6 +232,7 @@ spr_img
         !byte %00001100,0,0
         !fill 64 - 39, 0
 
+; the other modules, in this order (the plane window must stay above the program end)
 !source "src/gfx.asm"
 !source "src/font.asm"
 !source "src/irq.asm"
@@ -243,3 +249,58 @@ spr_img
 
 prg_end
 !if prg_end > $8000 { !error "program reaches the plane window at $8000" }
+
+; ---- the tables at $C000-$C7FF: each ends at or before the next one starts ----------------
+!macro tab_end .end, .next {
+        !if .end > .next { !error "table overlap: one ends at ", .end, ", the next starts at ", .next }
+}
++tab_end w_used + WMAX, w_id
++tab_end w_id + WMAX, w_xl
++tab_end w_xl + WMAX, w_xh
++tab_end w_xh + WMAX, w_y
++tab_end w_y + WMAX, w_wl
++tab_end w_wl + WMAX, w_wh
++tab_end w_wh + WMAX, w_h
++tab_end w_h + WMAX, w_fl
++tab_end w_fl + WMAX, w_done
++tab_end w_done + WMAX, zlist
++tab_end zlist + WMAX, zcount
++tab_end zcount + 1, w_pend
++tab_end w_pend + WMAX, oc_a
++tab_end oc_a + OCN * 6, w_title
++tab_end oc_b + OCN * 6, $0f00
++tab_end w_title + WMAX * 64, g_win
++tab_end g_win + GMAX, g_id
++tab_end g_id + GMAX, g_kind
++tab_end g_kind + GMAX, g_xl
++tab_end g_xl + GMAX, g_xh
++tab_end g_xh + GMAX, g_y
++tab_end g_y + GMAX, g_wl
++tab_end g_wl + GMAX, g_wh
++tab_end g_wh + GMAX, g_h
++tab_end g_h + GMAX, g_fl
++tab_end g_fl + GMAX, g_vl
++tab_end g_vl + GMAX, g_vh
++tab_end g_vh + GMAX, g_scr
++tab_end g_scr + GMAX, g_car
++tab_end g_car + GMAX, g_st
++tab_end g_st + GMAX, g_dirty
++tab_end g_dirty + GMAX, mn_id
++tab_end mn_id + MMAX, mn_par
++tab_end mn_par + MMAX, mn_xl
++tab_end mn_xl + MMAX, mn_xh
++tab_end mn_xh + MMAX, mn_w
++tab_end mn_w + MMAX, FBUF
++tab_end FBUF + FBUF_MAX, $d000
++tab_end MLAB + MMAX * 24, FONT
++tab_end GTEXT + GMAX * 128, $ff80
+; the rows gadgets' drawn state in bank 0 (rows.asm)
++tab_end g_scrh + GMAX, g_dok
++tab_end g_dok + GMAX, g_dtl
++tab_end g_dtl + GMAX, g_dth
++tab_end g_dth + GMAX, g_dn
++tab_end g_dn + GMAX, g_dsel
++tab_end g_dsel + GMAX, $0e00
++tab_end g_c0 + GMAX, g_c1
++tab_end g_c1 + GMAX, g_dtb
++tab_end g_dtb + GMAX, $0ff8

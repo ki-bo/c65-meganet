@@ -32,12 +32,12 @@ m_host  !fill 64, 0             ; length-prefixed "host:port" to dial
 
 ; tmr_set: deadline = now + A frames. Uses A.
 tmr_set
-        sei
+        sei                     ; interrupts off: frames is a word the IRQ counts
         clc
-        adc frames
+        adc frames              ; now + A (low byte)
         sta m_tmr
         lda frames+1
-        adc #0
+        adc #0                  ; carry into the high byte
         sta m_tmr+1
         cli
         rts
@@ -46,25 +46,27 @@ tmr_over
         sei
         lda frames
         sec
-        sbc m_tmr
+        sbc m_tmr               ; now - deadline, low byte (only the borrow matters)
         lda frames+1
-        sbc m_tmr+1
+        sbc m_tmr+1             ; high byte: sign = deadline not yet reached
         cli
-        bmi +
-        sec
+        bmi +                   ; negative: not over
+        sec                     ; C = 1: the deadline has passed
         rts
-+       clc
++       clc                     ; C = 0: still waiting
         rts
 
 ; modem_dial: dial m_host. Uses everything.
+; (inputs: m_host = length-prefixed "host:port"; sets state M_ATZ, the dial follows from its OK)
 modem_dial
-        jsr rx_flush
+        jsr rx_flush            ; drop old input
         lda #0
-        sta m_line
+        sta m_line              ; no pending result line
         lda #M_ATZ
-        sta m_state
+        sta m_state             ; first ATZ, then ATD when its OK arrives
         jmp m_send_atz
 
+; m_send_atz: send ATZ, wait 3 s for the answer and show the status. Uses everything.
 m_send_atz
         lda #<s_atz
         sta sptr
@@ -75,12 +77,12 @@ m_send_atz
         jsr tmr_set
         lda #<s_st_atz
         ldx #>s_st_atz
-        jmp status_ax
+        jmp status_ax           ; status line "Modem: ATZ ..."
 
 ; modem_hangup: leave the line (online or while dialling). Uses everything.
 modem_hangup
         lda m_state
-        cmp #M_DIAL
+        cmp #M_DIAL             ; dialling: cancel
         bne +
         lda #K_RET              ; a character stops the dialling
         jsr uart_send
@@ -88,18 +90,18 @@ modem_hangup
         sta m_state
         lda #<s_st_cancel
         ldx #>s_st_cancel
-        jmp on_offline
+        jmp on_offline          ; tell the application it is offline ("Cancelled.")
 +       cmp #M_ATZ
         bne +
-        lda #M_IDLE
+        lda #M_IDLE             ; waiting for ATZ's OK: just give up
         sta m_state
         lda #<s_st_cancel
         ldx #>s_st_cancel
         jmp on_offline
 +       cmp #M_ONLINE
-        beq +
-        rts
-+       lda #M_HANG1
+        beq +                   ; online: start the hang-up sequence
+        rts                     ; any other state: nothing to do
++       lda #M_HANG1            ; guard time of silence before +++
         sta m_state
         lda #GUARD
         jsr tmr_set
@@ -111,41 +113,41 @@ modem_hangup
 modem_poll
         lda m_state
         cmp #M_ONLINE
-        bne mp_lines
+        bne mp_lines            ; not online: result lines
 -       jsr rx_get              ; online: every byte to the application
         bcc +
         bbr0 m_skiplf,++        ; the LF after CONNECT's CR is not data
-        rmb0 m_skiplf
+        rmb0 m_skiplf           ; only the first byte after CONNECT can be that LF
         cmp #10
-        beq -
+        beq -                   ; drop it
 ++      jsr on_data
-        lda m_state
+        lda m_state             ; the application may have hung up
         cmp #M_ONLINE
         beq -
-+       rts
++       rts                     ; ring empty (or state changed)
 mp_lines
         jsr rx_get              ; other states: result lines
-        bcc mp_timer
-        cmp #13
+        bcc mp_timer            ; nothing more: check the timeout
+        cmp #13                 ; CR or LF ends a line
         beq mp_eol
         cmp #10
         beq mp_eol
-        cmp #' '
+        cmp #' '                ; skip control bytes (below space)...
         bcc mp_lines
-        cmp #$7f
+        cmp #$7f                ; ...and bytes from DEL up (the RFC 2217 probe)
         bcs mp_lines
-        ldx m_line
-        cpx #80
+        ldx m_line              ; X = length so far
+        cpx #80                 ; line full: drop the rest
         bcs mp_lines
         inx
-        sta m_line,x
+        sta m_line,x            ; append the character
         stx m_line
         bra mp_lines
 mp_eol  lda m_line
-        beq mp_lines
-        jsr m_result
+        beq mp_lines            ; empty line (the LF of CR LF)
+        jsr m_result            ; act on the line by state
         lda #0
-        sta m_line
+        sta m_line              ; line consumed
         lda m_state             ; online now: the rest is data, for the next call
         cmp #M_ONLINE
         bne mp_lines
@@ -153,8 +155,8 @@ mp_eol  lda m_line
 mp_timer
         jsr tmr_over
         bcs +
-        rts
-+       lda m_state
+        rts                     ; not yet
++       lda m_state             ; the deadline passed: what was waited for?
         cmp #M_ATZ
         bne +
         lda #<s_st_nomodem      ; no answer to ATZ: again
@@ -164,7 +166,7 @@ mp_timer
         sta sptr
         lda #>s_atz
         sta sptr+1
-        jsr uart_send_ps
+        jsr uart_send_ps        ; ATZ again
         lda #150
         jmp tmr_set
 +       cmp #M_INIT             ; the phone book: no answer, none
@@ -180,7 +182,7 @@ mp_timer
         sta m_state
         lda #<s_st_timeout
         ldx #>s_st_timeout
-        jmp on_offline
+        jmp on_offline          ; no CONNECT in 60 s
 +       cmp #M_HANG1
         bne +
         lda #<s_plus            ; +++ then silence again
@@ -201,7 +203,7 @@ mp_timer
         jsr uart_send_ps
         lda #M_HANG3
         sta m_state
-        lda #150
+        lda #150                ; wait 3 s for OK
         jmp tmr_set
 +       cmp #M_HANG3
         bne +
@@ -212,13 +214,14 @@ mp_timer
         jmp on_offline
 +       rts
 
-; m_result: a result line in m_line.
+; m_result: act on the result line in m_line according to the state (dial after OK, go online on
+; CONNECT, offline on a failure code, phone book lines). Uses everything.
 m_result
         lda m_state
         cmp #M_INIT             ; the start-up ATZ answered: the book
         bne +
         jsr m_isok
-        bcc mr_rts
+        bcc mr_rts              ; not OK: ignore (echo)
         jmp book_ask
 +       cmp #M_CMD              ; a slot stored or cleared: the book again
         bne +
@@ -226,7 +229,7 @@ m_result
         bcc ++
         lda #<s_pb_err
         ldx #>s_pb_err
-        jsr pb_note
+        jsr pb_note             ; tell the user, then list the book anyway
         jmp book_ask
 ++      jsr m_isok
         bcc mr_rts
@@ -241,7 +244,7 @@ mr_rts  rts
         ldx #>s_ok
         jsr m_match
         bcs +
-        rts
+        rts                     ; not OK: keep waiting
 +       lda #<s_atd             ; OK: dial
         sta sptr
         lda #>s_atd
@@ -257,10 +260,10 @@ mr_rts  rts
         lda #M_DIAL
         sta m_state
         lda #0                  ; 60 s (3000 frames PAL)
-        jsr tmr_set
+        jsr tmr_set             ; deadline = now + 0 ...
         lda m_tmr+1
         clc
-        adc #12
+        adc #12                 ; ... + 12 * 256 frames
         sta m_tmr+1
         lda #<s_st_dial
         ldx #>s_st_dial
@@ -273,16 +276,16 @@ mr_dial cmp #M_DIAL
         bcc +
         lda #M_ONLINE
         sta m_state
-        smb0 m_skiplf
+        smb0 m_skiplf           ; skip the LF that follows CONNECT's CR
         jmp on_online
 +       ldx #0                  ; a failure code: back to idle with the modem's words
 mr_fl   cpx #FAILS
-        beq mr_none
-        stx u5
+        beq mr_none             ; none matched: ignore the line
+        stx u5                  ; keep the index (m_match uses X)
         lda fail_h,x
         pha
         lda fail_l,x
-        plx
+        plx                     ; X = high byte of the failure text
         jsr m_match
         ldx u5
         bcs mr_fail
@@ -290,7 +293,7 @@ mr_fl   cpx #FAILS
         bra mr_fl
 mr_fail lda #M_IDLE
         sta m_state
-        lda #<m_line
+        lda #<m_line            ; the offline reason is the modem's own line
         ldx #>m_line
         jmp on_offline
 mr_none rts
@@ -322,11 +325,11 @@ m_match
         sta mptr
         stx mptr+1
         ldy #0
-        lda (mptr),y
+        lda (mptr),y            ; length of the text
         cmp m_line
         beq +
         bcs mm_no               ; longer than the line
-+       tax
++       tax                     ; X = characters to compare
         beq mm_yes
 -       iny
         lda (mptr),y
@@ -339,11 +342,11 @@ mm_yes  sec
 mm_no   clc
         rts
 
-FAILS = 5
-fail_l  !byte <s_nocarrier, <s_busy, <s_noanswer, <s_error, <s_nodial
-fail_h  !byte >s_nocarrier, >s_busy, >s_noanswer, >s_error, >s_nodial
+FAILS = 5                       ; number of failure codes
+fail_l  !byte <s_nocarrier, <s_busy, <s_noanswer, <s_error, <s_nodial ; low bytes of the failure texts
+fail_h  !byte >s_nocarrier, >s_busy, >s_noanswer, >s_error, >s_nodial ; high bytes
 
-s_atz       +pstr_cr "ATZ"
+s_atz       +pstr_cr "ATZ"      ; texts: commands sent, result codes, status lines
 s_atd       +pstr "ATD"
 s_ath       +pstr_cr "ATH"
 s_plus      +pstr "+++"
@@ -355,14 +358,14 @@ s_noanswer  +pstr "NO ANSWER"
 s_error     +pstr "ERROR"
 s_nodial    +pstr "NO DIALTONE"
 s_st_atz    +pstr "Modem: ATZ ..."
-s_st_nomodem +pstr "No answer to ATZ: is the modem attached? Trying again ..."
+s_st_nomodem +pstr "No answer to ATZ: trying again ..."
 s_st_dial   +pstr "Dialling ..."
 s_st_timeout +pstr "No answer from the modem."
 s_st_cancel +pstr "Cancelled."
 s_st_hang   +pstr "Hanging up ..."
 s_st_hungup +pstr "Hung up."
 s_atzq      +pstr_cr "AT&Z?"
-s_pb_noans  +pstr "The modem does not answer: no phone book."
+s_pb_noans  +pstr "No answer: no phone book."
 s_pb_none   +pstr "The modem has no phone book."
 s_pb_err    +pstr "The modem refused it (ERROR)."
 
@@ -378,12 +381,12 @@ modem_init
         lda #>s_atz
         sta sptr+1
         jsr uart_send_ps
-        lda #150
+        lda #150                ; 3 s for OK
         jmp tmr_set
 
 ; book_ask: AT&Z?; the list empties and fills from the answer. Uses everything.
 book_ask
-        jsr pb_clear
+        jsr pb_reset            ; empty the phone book list
         lda #<s_atzq
         sta sptr
         lda #>s_atzq
@@ -402,12 +405,12 @@ m_wait
 book_line
         jsr m_isok
         bcc +
-        lda #M_IDLE
+        lda #M_IDLE             ; OK: the list is complete
         sta m_state
         rts
 +       jsr m_iserr
         bcc +
-        lda #M_IDLE
+        lda #M_IDLE             ; ERROR: no phone book in this modem
         sta m_state
         lda #<s_pb_none
         ldx #>s_pb_none
@@ -420,5 +423,5 @@ book_line
         lda m_line+2
         cmp #','
         bne +
-        jmp pb_add
+        jmp pb_add              ; a slot line: add it to the book
 +       rts                     ; (the echoed command)

@@ -20,6 +20,12 @@ The C65's UART runs at 19200 baud with RTS/CTS. Any modem that understands `ATZ`
 `OK` / `CONNECT` / `NO CARRIER` will do. The server field on the connect window takes `host`, `host:port`,
 `1.2.3.4:6400` or `[::1]:6400`.
 
+The connect window lists the modem's phone book (if it keeps one) and, after its entries, a built-in entry
+"MegaNet" for the official MegaNet server, 142.93.81.85 port 6400. A click puts it into the Server field, a
+double click dials it. It is stored in the modem only if you pick it and click Save.
+
+New User on the connect window dials like Connect and starts the server's sign-up for a new account.
+
 ## Tools
 
 - `tools/probe.py`: a protocol probe that signs on to a MegaNet server and prints the frames.
