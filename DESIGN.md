@@ -28,7 +28,8 @@ server-src/meganet/protocol.py, read as documentation).
   nearly full, CTS (PB6) honoured before sending (all lines high = on). Rate 19200 8N1.
 - Connection: the program talks Hayes to the modem: `ATZ`, `ATD127.0.0.1:6400` (host and port configurable on
   the connect screen), waits for `CONNECT`, then speaks the MegaNet protocol (frames: u16 LE length incl. type,
-  u8 type, payload; strings u8 length + bytes). HELLO with protocol 1, its own build number, caps 0, name
+  u8 type, payload; strings u8 length + bytes; the sender cuts every string it sends to 124 characters, so a frame
+  (at most 254 bytes) always fits its 256-byte buffer; edit area texts are streamed, not buffered). HELLO with protocol 1, its own build number, caps 0, name
   "C65 MegaNet". Hang up: `+++` (guard times) and `ATH`, or DTR low.
 
 ## Program as built (start-up, drawing, input, dialling, phone book, protocol, chat and the other areas)
@@ -44,7 +45,7 @@ server-src/meganet/protocol.py, read as documentation).
   `font.asm`), LBUF $0C00, the rows gadgets' drawn state $0C80-$0DF9 and $0F06-$0FC2 (per gadget: top row high
   byte, drawn top, rows, selection, thumb, changed rows), pointer sprites $0E00 (pointers $0FF8, matrix $0800),
   debug mailbox $0F00-$0F05 (cleared at the start), receive ring $1000-$1FFF, program $2001-$7FFF (it ends at
-  $7E1C: 484 bytes free), menu labels $0400, window tables $C000 (with the windows waiting to be drawn $C060
+  $7FDE: 34 bytes free), menu labels $0400, window tables $C000 (with the windows waiting to be drawn $C060
   and the occlusion pieces $C068; the next list at $0E80), window titles $C100, gadget tables $C300 (63 bytes
   each, every $40), menu tables $C700 (40 bytes each), frame buffer $C800 (2 KB), gadget texts $E000
   (63 x 128). The build checks that no table runs into the next (main.asm). Bank 1: eleven 4 KB row stores, eight at $10000-$17FFF and
@@ -70,11 +71,29 @@ server-src/meganet/protocol.py, read as documentation).
   H640; at most 256 bytes a job so a UART byte is never kept waiting); the partial edge bytes are read, masked and
   written through the VIC-III DAT ports ($D03C/$D03D, $D040/$D041), so the planes need no MAP switch. A plane mask
   (`fplanes`) leaves plane 1 out where it is known to be 0 (fills and glyphs black or white on white). Frames,
-  separators, scroll bars and window backgrounds all go through this fill. Glyphs stay on the CPU path (mapped
-  planes): a glyph is 8 bytes per plane, too short for a job's 12-cycle list fetch to pay off. Expected gain for a
-  window background (400 x 150 pixels, about 15 KB over both planes): about 120 000 CPU cycles before, about
+  separators, scroll bars and window backgrounds all go through this fill. Text goes through a line buffer
+  (below). Expected gain for a window background (400 x 150 pixels, about 15 KB over both planes): about 120 000 CPU cycles before, about
   15 000 DMA cycles plus 60 list fetches now, so several times faster even with the bitplane fetches taking bus
   cycles.
+- Text (`draw_text`, `gfx.asm`): a piece of up to 47 characters is first built unshifted in a line buffer in the
+  bitplane layout (a character's 8 rows are 8 consecutive bytes, so a glyph is 8 plain byte stores from the font),
+  already mixed to the plane's value: bg ^ (glyph & (fg ^ bg)), bold = the row ORed with itself one pixel on. The
+  buffer is the 384 bytes at $BE80, right above plane 0's picture (the VIC never shows them; DMA reads them as XY
+  line 200, column 0). The byte columns the text covers completely go to the plane by DMAgic COPY in XY mode,
+  both sides XY (H640, location 4), the barrel shifter set to tx & 7, in jobs of at most 128 bytes (rows a job =
+  128 / columns, so a UART byte is never kept waiting). The shifter puts zeros into the first byte of a row, so
+  the first full byte is rewritten by the CPU from the two buffer cells it is made of, and the partial bytes at
+  the text's start and end and at the clip's edges (only these) are merged by the CPU under their masks through
+  the DAT port. Colour: the buffer is built and copied once per plane (once with `fplanes` = 1: black on white,
+  list rows, text views); a constant plane is simply a buffer of $00 or $FF. Text longer than 47 characters is
+  done in pieces (the seam byte is merged from both sides); cells left of the clip are skipped, a clip cutting
+  a cell is exact. The text's background is part of the line, so a caller does not clear the row first: a row
+  of a list box, text view or edit area (`row_draw`) fills only the 2 pixels left of its text and the rest of the
+  band right of it, and the text replaces the old row in one go (no empty row is ever on the screen; the
+  cheap redraw's `rf_row` fills a band only for a row without text). Password boxes pass tflags bit 1 (stars,
+  no string). Cost of a 26-character list row: about 29 000 cycles (78 000 before); a 36-character label
+  line about 12 000 (35 000 before), all pixels equal to the old drawing except where a clip cut through a
+  character cell (the old code was wrong there).
 - Windows: frame and title bar as the protocol counts them (client area at x+4, y+14); z-order list, redraw of a
   rectangle = desktop and every window back to front clipped to it, each only where nothing drawn after it
   covers it (occlusion: its rectangle minus the windows above, the toast and the bar, at most 4 pieces per
@@ -82,7 +101,10 @@ server-src/meganet/protocol.py, read as documentation).
   the top window is drawn alone. A server window is shown at WIN_DONE (on top, taking input at once) but drawn
   at the next quiet moment, once the server has been silent for 2 frames (at most 16 frames after the first
   such window): a burst of windows is drawn once, in its final order, each with occlusion.
-  Gadget texts are clipped to the gadget's rectangle. Kinds: label, button, text box, password, check box, radio,
+  Gadget texts are clipped to the gadget's rectangle. A window the server reopens in place (same id) while it is
+  shown keeps its picture on the screen: its rectangle goes to a small ghost list (4 entries; full: erased at
+  once) and at the quiet moment, after the new windows are drawn, only what no new window covers is redrawn
+  (the ghost erase leaves out the waiting windows, so nothing is painted twice). Kinds: label, button, text box, password, check box, radio,
   group line, list box, text view, progress,
   drop-down, edit area; images are grey placeholders.
 - Drop-down: the selected row and an arrow box; a click or SPACE opens a pop-up list (client window $F2 under it,

@@ -782,7 +782,8 @@ edit_caret
         lda #8
         sta rh
         ldx gi
-        lda g_car,x             ; x = inner x + 2 + car * 8
+        lda g_car,x             ; x = inner x + 1 + car * 8: the text starts at inner x + 2, the bar goes
+                                ; one pixel left of the character (as in the text box)
         sta u0                  ; u1:u0 = caret column * 8
         lda #0
         sta u1

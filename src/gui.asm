@@ -85,9 +85,6 @@ p_kind  !byte 0
 focus_g !byte $ff               ; gadget with the keyboard focus, $FF none
 press_g !byte $ff               ; button held down with the mouse, $FF none
 mouse_was !byte 0               ; buttons seen last time (main side)
-;  '*' characters shown instead of a password's text
-
-stars   !fill 128, '*'
 
 ; gui_init: empty tables. Uses A, X.
 gui_init
@@ -543,8 +540,13 @@ redraw_r
 -       lda u5
         cmp zcount
         beq +
+        ldx u5
+        ldy zlist,x             ; slot of window zlist[u5]
+        lda w_pend,y            ; 1 if it waits for its quiet moment
+        and oc_skp              ; ... and only then left out: while the old pictures are erased
+        bne ++                  ; (oc_skp = 1) the waiting windows are drawn later, not twice
         jsr oc_win              ; window zlist[u5], where visible
-        inc u5
+++      inc u5
         bra -
 +       jsr toast_paint         ; toast on top of the windows
         lda signed              ; menu bar only after sign-on
@@ -573,6 +575,7 @@ oc_y0   !byte 0
 oc_y1   !byte 0
 oc_ovf  !byte 0
 oc_desk !byte 0                 ; oc_paint draws: 1 the desktop, 0 window wi
+oc_skp  !byte 0                 ; 1: redraw_r leaves out the windows waiting to be drawn (ghost_erase)
 
 ; oc_from_g: the pieces = G alone. Uses A, X.
 oc_from_g                       ; G is the one piece
@@ -1181,14 +1184,12 @@ gd_textbox
         sec
         sbc g_scr,x
         sta tlen
-        lda g_kind,x            ; password: show stars instead
+        lda #0                  ; tflags: not bold, not stars
+        sta tflags
+        lda g_kind,x            ; password: draw_text shows stars (tflags bit 1) instead
         cmp #K_PASSWORD
         bne +
-        lda #<stars
-        sta sptr
-        lda #>stars
-        sta sptr+1
-        bra ++
+        smb1 tflags             ; the characters are not read, only counted
 +       clc                     ; source = text buffer + 1 + scroll
         lda gptr
         adc #1
@@ -1206,6 +1207,8 @@ gd_textbox
         lda tx+1
         sta u1
         jsr draw_text           ; draw the text
+        lda #0                  ; tflags back to plain
+        sta tflags
         lda gi
         cmp focus_g
         bne +
@@ -2148,6 +2151,63 @@ fd_all  jsr g_redraw            ; the whole gadget
         rts
 fd_i    !byte 0
 
+; pend_start: a window (or a ghost) now waits for the quiet moment; the 16-frame limit counts from
+; the first. Uses A.
+pend_start
+        lda pend_on
+        bne +                   ; already waiting: the first one's frame stays
+        inc pend_on
+        lda frames
+        sta pend_t
++       rts
+
+; ghost_add: window wi, shown and drawn, is being reopened in place: its picture stays on the screen
+; and its rectangle is kept in the ghost list (6 bytes: R); pend_draw erases it once the new window
+; is drawn. With the list full the old window is erased at once. Uses everything.
+GH_MAX  = 4                     ; ghosts kept
+gh_n    !byte 0                 ; bytes in gh_r (6 a ghost)
+gh_r    !fill GH_MAX * 6, 0     ; the rectangles: rx, ry, rw, rh in the layout of R
+ghost_add
+        jsr w_rect              ; R = the old window's outer rectangle
+        ldx gh_n
+        cpx #GH_MAX * 6         ; list full?
+        bcc +
+        jmp win_close           ; yes: erase at once (the slot is freed, win_new takes a new one)
++       ldy #0
+-       lda rx,y                ; R into the list (B = 0: rx,y is absolute here, no zp,y form)
+        sta gh_r,x
+        inx
+        iny
+        cpy #6
+        bne -
+        stx gh_n
+        jmp pend_start          ; the erase waits for the quiet moment, at most 16 frames
+
+; ghost_erase: every ghost rectangle redrawn (desktop and the windows under it), leaving out the
+; windows that wait to be drawn: where a new window will cover the old picture nothing is painted
+; (redraw_r subtracts every window, waiting ones too). Uses everything.
+ghost_erase
+        lda #1
+        sta oc_skp              ; redraw_r skips the waiting windows
+-       lda gh_n                ; last ghost first
+        beq +
+        sec
+        sbc #6
+        sta gh_n
+        tax
+        ldy #0
+--      lda gh_r,x              ; the ghost into R
+        sta rx,y                ; (B = 0: absolute)
+        inx
+        iny
+        cpy #6
+        bne --
+        jsr redraw_r
+        bra -
++       lda #0
+        sta oc_skp
+        rts
+
 ; pend_draw: the windows shown since the last quiet moment (WIN_DONE), bottom to top, each
 ; where nothing above covers it; their gadgets are then drawn and not dirty. Only once the
 ; server has been silent for 2 frames (a burst of windows is drawn once, in its final order),
@@ -2171,7 +2231,9 @@ pend_draw
         rts
 +       lda #0                  ; draw now: nothing waits any more
         sta pend_on
-        sta u5
+        jsr ghost_erase         ; the old pictures of reopened windows go, only where the new ones do not cover
+        lda #0
+        sta u5                  ; (redraw_r used u5) each window bottom to top
 pd_next lda u5                  ; each window bottom to top
         cmp zcount
         bcs pd_out
@@ -2415,14 +2477,7 @@ gd_progress
         jsr r_inset
         lda #C_WHITE
         jsr r_fill
-        lda rw+1                ; w / 4 (at most 157) * value / 25
-        sta t0
-        lda rw
-        lsr t0
-        ror
-        lsr t0
-        ror
-        ldx gi
+        ldx gi                  ; w / 4 (at most 157) * value / 25
         ldy g_vl,x
         cpy #101                ; value above 100: 100
         bcc +

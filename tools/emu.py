@@ -122,6 +122,20 @@ class Emu:
         self.guard_ok = self.guard_end = 0
         self.chk_at, self.chk_sp, self.chk_last = None, (0, 0), None
         self.guard_seen = {}
+        self.rowlog = None; self.rows_rec = []; self.shadow = {}; self.empty_at = []; self.dma_who = 'DMA'
+
+    # EMU_ROWLOG=x0,x1,y0,y1: every write (CPU, DAT, DMA fill or copy) into plane 0 inside that pixel
+    # rectangle is recorded; the step rowlog: prints the order per pixel row and clears the record
+    def rlog(self, who, off, v):
+        r = self.rowlog
+        if r and 0 <= off < 16000:
+            y = (off // 640) * 8 + off % 8; col = (off % 640) // 8
+            if r[0] <= col * 8 + 7 and col * 8 < r[1] and r[2] <= y < r[3]:
+                self.rows_rec.append((self.cyc, who, y, col, v))
+                self.shadow[(y, col)] = v           # the row as it will stand after this write
+                cols = range(r[0] // 8, (r[1] + 7) // 8)
+                if all(self.shadow.get((y, c), self.ram[0x8000 + (y >> 3) * 640 + c * 8 + (y & 7)]) == 0xFF for c in cols):
+                    self.empty_at.append((y, who))   # nothing but the plain background in the row's logged bytes
 
     # memory
     def phys(self, a):
@@ -148,6 +162,7 @@ class Emu:
         if not m and 0xD000 <= a < 0xE000:
             return self.io_write(a, v)
         if p < 0x20000:
+            self.rlog('CPU', p - 0x8000, v)
             if p == WATCH: print('write $%05X = %02X at PC $%04X' % (p, v, self.pc))
             if GUARD[0] <= p < GUARD[1] and not self.guard_ok <= self.pc < self.guard_end:
                 self.guard_hit('CPU', p, v)
@@ -187,14 +202,21 @@ class Emu:
                 v = (mod | (misc << 8)) if (m == 1 and last) else 1
                 return p - v if down else p + v
             sdown, ddown = cmd & 0x10, cmd & 0x20
+            shift = misc & 7 if (smode == 3 or dmode == 3) and op != 3 else 0   # barrel shifter (spec 4.7.)
+            self.dma_who = 'FILL' if op == 3 else 'COPY'
             for r in range(rows):
+                carry = 0                   # the first byte of each row shifts in zeros
                 for c in range(cols):
                     last = c == cols - 1
                     da = eff(dst, dmode)
                     if dmode == 3 and (dst & 0xFFFF) >> 7 >= 200:   # an XY write below the screen
                         self.guard_hit('DMA XY line %d' % ((dst & 0xFFFF) >> 7), da, 0)
                     if op == 3: v = src & 0xFF
-                    elif op == 0: v = self.dget(eff(src, smode))
+                    elif op == 0:
+                        v = self.dget(eff(src, smode))
+                        if shift:           # a counting-up source shifts right, a counting-down one left
+                            if sdown: v, carry = ((v << shift) & 0xFF) | carry, v >> (8 - shift)
+                            else: v, carry = (v >> shift) | carry, (v << (8 - shift)) & 0xFF
                     else: raise Exception('dma op %d not modelled' % op)
                     self.dput(da, v)
                     dst = step(dst, dmode, last, ddown)
@@ -213,6 +235,7 @@ class Emu:
         return self.ram[a & 0x1FFFF]
 
     def dput(self, a, v):
+        self.rlog(self.dma_who, a - 0x8000, v)
         if self.rec is not None and a >= 0x400000: self.rec[a & 0xFFFFF] = v
         elif a < 0x20000 or a >= 0x100000:
             if GUARD[0] <= (a & 0x1FFFF) < GUARD[1]: self.guard_hit('DMA', a, v)
@@ -284,6 +307,7 @@ class Emu:
             da = self.dat_addr(a - 0xD040)
             y = self.vic[0x3D] | ((self.vic[0x3C] & 0x80) << 1)
             if y >= 200 or GUARD[0] <= da < GUARD[1]: self.guard_hit('DAT line %d' % y, da, v)
+            self.rlog('DAT', da - 0x8000, v)
             self.ram[da] = v; return
         if a == 0xD700:
             self.dma(v | (self.d701 << 8) | ((self.d702 & 0x7F) << 16)); return
@@ -334,8 +358,9 @@ class Emu:
                 print('CHECK: main loop with clip_sp %d, r_sp %d, clip_y1 %d' % bad, flush=True)
             self.chk_last = bad
         if self.pc in self.trace:                # EMU_TRACE=label,...: a line at each pass
-            print('trace %s frame %d A=%02X X=%02X Y=%02X gi=%d' % (self.trace[self.pc], self.ram[0x5A] | self.ram[0x5B] << 8,
-                  self.a, self.x, self.y, self.ram[0x40]))
+            print('trace %s frame %d A=%02X X=%02X Y=%02X gi=%d tx=%d ty=%d tlen=%d' % (self.trace[self.pc],
+                  self.ram[0x5A] | self.ram[0x5B] << 8, self.a, self.x, self.y, self.ram[0x40],
+                  self.ram[0x20] | self.ram[0x21] << 8, self.ram[0x22], self.ram[0x23]))
         if self.prof_at is not None:            # cycles spent inside one routine (EMU_PROF=label)
             if self.prof_sp is None and self.pc == self.prof_at:
                 self.prof_sp, self.prof_c0 = self.sp, self.cyc
@@ -538,6 +563,7 @@ def main():
     e.read_word = lambda lab: e.ram[e.sym[lab]] | e.ram[e.sym[lab] + 1] << 8
     e.mark = (0, 0, 0, 0)
     if os.environ.get('EMU_PROF'): e.prof_at = e.sym[os.environ['EMU_PROF']]
+    if os.environ.get('EMU_ROWLOG'): e.rowlog = tuple(map(int, os.environ['EMU_ROWLOG'].split(',')))
     e.trace = {e.sym[l]: l for l in os.environ.get('EMU_TRACE', '').split(',') if l}
     t0 = time.time()
     for st in args:
@@ -594,6 +620,73 @@ def main():
                         m = 0x80 >> (x & 7)
                         h[(1 if e.ram[0x8000 + o] & m else 0) | (2 if e.ram[0x18000 + o] & m else 0)] += 1
                 print('colours %s: black %d white %d grey %d navy %d' % (v, *h))
+            elif k == 'dtest':
+                # dtest:x,y,fg,bg,flags,fplanes,clipx0,clipy0,clipx1,clipy1,text: draw_text called alone over a
+                # known random picture; prints a digest of both planes (compare two builds, or two clips)
+                import hashlib, random
+                f = v.split(',', 10)
+                x, y, fg, bg, fl, fpl, cx0, cy0, cx1, cy1 = map(int, f[:10])
+                text = f[10].encode('latin-1')
+                rnd = random.Random(1)
+                for base in (0x8000, 0x18000):
+                    for i in range(16000): e.ram[base + i] = rnd.randrange(256)
+                for i, c in enumerate(text): e.ram[0x0C01 + i] = c
+                z = e.ram
+                z[0x20], z[0x21], z[0x22], z[0x23] = x & 255, x >> 8, y, len(text)
+                z[0x24], z[0x25], z[0x26] = fg, bg, fl
+                z[0x16], z[0x17], z[0x18], z[0x19], z[0x1a], z[0x1b] = cx0 & 255, cx0 >> 8, cx1 & 255, cx1 >> 8, cy0, cy1
+                z[0x06], z[0x07] = 0x01, 0x0C
+                z[e.sym['fplanes']] = fpl
+                regs = (e.a, e.x, e.y, e.z, e.b, e.sp, e.p, e.pc)
+                ret = 0x0300
+                e.push((ret - 1) >> 8); e.push((ret - 1) & 255)
+                e.p |= 4; e.pc = e.sym['draw_text']
+                n = 0; c0 = e.cyc
+                while e.pc != ret:
+                    e.step(); n += 1
+                    if n > 3000000: raise RuntimeError('dtest does not return')
+                e.a, e.x, e.y, e.z, e.b, e.sp, e.p, e.pc = regs
+                dg = hashlib.md5(bytes(e.ram[0x8000:0x8000 + 16000]) + bytes(e.ram[0x18000:0x18000 + 16000])).hexdigest()[:12]
+                e.dtn = getattr(e, 'dtn', -1) + 1
+                if os.environ.get('DT_DUMP'):
+                    open(os.environ['DT_DUMP'] + '%03d.bin' % e.dtn, 'wb').write(bytes(e.ram[0x0800:0x0C00]) + bytes(e.ram[0x8000:0x8000 + 16000]) + bytes(e.ram[0x18000:0x18000 + 16000]))
+                print('dtest %s %s tx_end=%d cyc=%d' % (v, dg, z[0x20] | z[0x21] << 8, e.cyc - c0), flush=True)
+            elif k == 'txtest':
+                # txtest:N,M: tx_begin, then tx_ps of a string of N characters twice (like LOGIN's two strings); prints
+                # the length tx_end would send and the byte after tx_buf (must stay as it was)
+                n, m = map(int, v.split(','))
+                for off, cnt in ((0x0C00, n), (0x0D00, m)):
+                    e.ram[off] = cnt
+                    for i in range(cnt): e.ram[off + 1 + i] = 0x41 + i % 26
+                tb = e.sym['tx_buf']; after = e.ram[tb + 256]
+                def call(label, a=None):
+                    regs = (e.a, e.x, e.y, e.z, e.b, e.sp, e.p, e.pc)
+                    if a is not None: e.a = a
+                    ret = 0x0300
+                    e.push((ret - 1) >> 8); e.push((ret - 1) & 255)
+                    e.p |= 4; e.pc = e.sym[label]
+                    while e.pc != ret: e.step()
+                    e.a, e.x, e.y, e.z, e.b, e.sp, e.p, e.pc = regs
+                call('tx_begin', 0x89)
+                for off in (0x0C00, 0x0D00):
+                    e.ram[6], e.ram[7] = off & 255, off >> 8
+                    call('tx_ps')
+                tn = e.ram[e.sym['tx_n']]
+                print('txtest %s: tx_n=%d frame length would be %d, string 1 length byte %d, byte after the buffer %s' % (
+                    v, tn, tn - 2, e.ram[tb + 3 + 1] if False else e.ram[tb + 3], 'intact' if e.ram[tb + 256] == after else 'OVERWRITTEN'))
+            elif k == 'rowlog':
+                # per pixel row: the writes in order as runs 'KIND xN' (FILL / COPY = DMA jobs, CPU, DAT); a row
+                # is 'empty' at a moment when the logged bytes of the row show only the plain fill colour
+                byrow = {}
+                for cyc, who, y, col, val in e.rows_rec: byrow.setdefault(y, []).append((who, col, val))
+                for y in sorted(byrow):
+                    runs = []
+                    for who, col, val in byrow[y]:
+                        if runs and runs[-1][0] == who: runs[-1][1] += 1
+                        else: runs.append([who, 1])
+                    print('  row %3d: %s' % (y, ' '.join('%s x%d' % tuple(r) for r in runs)))
+                print('  moments with only the plain background in the logged bytes: %d %s' % (len(e.empty_at), sorted(set(e.empty_at))[:6]))
+                e.rows_rec = []; e.shadow = {}; e.empty_at = []
             elif k == 'rxhold':
                 e.rx_hold = v == '1'
             elif k == 'touch':

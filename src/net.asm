@@ -207,18 +207,26 @@ tx_u8
         sta tx_buf,x
         inc tx_n
         rts
-; tx_ps: append the length-prefixed string at sptr. Uses A, X, Y.
+; tx_ps: append the length-prefixed string at sptr, cut to TX_STR (124) characters: a frame holds at
+; most the 3 header bytes, a window, a gadget and two such strings (LOGIN, 254 bytes), always inside
+; tx_buf, so tx_n stays one byte and the frame length's high byte is always 0. A text box takes 124
+; characters at most (the server may set up to 127). Uses A, X, Y.
+TX_STR  = 124
 tx_ps
         ldy #0
         lda (sptr),y
-        tay
-        iny
-        sty u7                  ; length byte + characters
-        ldy #0
+        cmp #TX_STR+1           ; longer than the cap?
+        bcc +
+        lda #TX_STR             ; then only TX_STR characters
++       jsr tx_u8               ; the (capped) length byte
+        sta u7                  ; length byte + characters = cap + 1 ...
+        inc u7                  ; ... bytes in all
+        ldy #1                  ; the length byte is sent already: on with the characters
+        bra +
 -       lda (sptr),y
         jsr tx_u8
         iny
-        cpy u7
++       cpy u7
         bne -
         rts
 ; tx_end: send the frame (only while online). Uses A, X, Y.
@@ -430,12 +438,14 @@ m_login
 m_winopen
         jsr rd8
         sta p_id
-        jsr win_find            ; open already: off the screen first
+        jsr win_find            ; open already: the old picture is kept for now
         bcc +
         stx wi
         lda w_done,x
-        beq +
-        jsr win_close
+        beq +                   ; not shown: nothing on the screen
+        lda w_pend,x
+        bne +                   ; shown but still waiting to be drawn: nothing on the screen either
+        jsr ghost_add           ; drawn: its picture stays until the new window is drawn (pend_draw)
 +       jsr rd16
         sta p_x
         stx p_x+1
@@ -697,12 +707,8 @@ m_windone
         lda #1                  ; moment (pend_draw): a burst of windows is drawn once
         sta w_done,x
         sta w_pend,x
-        lda pend_on
-        bne +
-        inc pend_on
-        lda frames
-        sta pend_t
-+       jsr z_top               ; on top of the window order
+        jsr pend_start          ; the quiet-moment timer starts with the first one
+        jsr z_top               ; on top of the window order
         jmp focus_top
 
 ; m_pong: PONG: nothing to do.

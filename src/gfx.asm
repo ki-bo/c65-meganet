@@ -82,43 +82,8 @@ clip_full
         lda #SCR_H              ; y1 = SCR_H
         sta clip_y1
         ; fall through
-; clip_set: derive the byte columns and masks from clip_x0/clip_x1. Uses A.
+; clip_set: nothing to derive (text and fills work from clip_x0 / clip_x1 directly); callers keep calling it.
 clip_set
-        lda clip_x0+1           ; first byte column = x0 >> 3
-        sta t7
-        lda clip_x0
-        lsr t7
-        ror                     ; (the shifts give x0 >> 3)
-        lsr t7
-        ror
-        lsr t7
-        ror
-        sta cbc0                ; cbc0 = first byte column inside the clip
-        lda clip_x0
-        and #7
-        tax                     ; X = x0 & 7
-        lda lmask,x
-        sta cm0                 ; cm0 = mask of the first column
-        sec                     ; last pixel = x1 - 1
-        lda clip_x1
-        sbc #1
-        sta t6                  ; t7:t6 = x1 - 1
-        lda clip_x1+1
-        sbc #0
-        sta t7
-        lda t6
-        and #7
-        tax                     ; X = (x1 - 1) & 7
-        lda rmask,x
-        sta cm1                 ; cm1 = mask of the last column
-        lda t6
-        lsr t7
-        ror
-        lsr t7
-        ror
-        lsr t7
-        ror
-        sta cbc1                ; cbc1 = last byte column inside the clip
         rts
 
 ; clip_push / clip_pop: save and restore the clip rectangle (depth 6). Uses A, X.
@@ -656,7 +621,7 @@ bv_src  !byte 0, 0, 0           ; XY pointer, bank 0 (plane 0)
 bv_dst  !byte 0, 0, 0           ; destination XY pointer, bank 0
         !byte $0f               ; source and destination XY
 bv_mod  !byte 0                 ; XY modulo
-        !byte $48               ; location 4 ($8000), H640
+bv_misc !byte $48               ; XY_MISC: location 4 ($8000), H640, shift 0 (draw_text sets it)
 
 ; bl_edge: byte column A of the block under mask t4, plane 0 through the DAT port, line by
 ; line in the safe order. Keeps t4. Uses A, X, Y, t5.
@@ -820,48 +785,49 @@ r_sp    !byte 0                 ; stack offset
 r_stk   !fill 48, 0             ; 6 bytes a level, 8 levels
 
 ; ---- text --------------------------------------------------------------------------
-; colmask: A = byte column -> A = the pixel mask of that column inside the clip (0 = outside).
-; colmask: A = byte column -> A = the clip mask of that column. Uses nothing else.
-colmask
-        cmp cbc0                ; left of the clip?
-        bcc cm_zero             ; yes: no pixels
-        cmp cbc1                ; last clip column?
-        beq cm_last             ; yes
-        bcs cm_zero             ; right of the clip: no pixels
-        cmp cbc0                ; first clip column?
-        bne +
-        lda cm0                 ; partial mask of the first column
-        rts
-+       lda #$ff                ; a column inside the clip: all pixels
-        rts
-cm_last cmp cbc0                ; last column: also the first one?
-        bne +
-        lda cm0                 ; both edge masks
-        and cm1
-        rts
-+       lda cm1                 ; right edge mask
-        rts
-cm_zero lda #0                  ; outside the clip
-        rts
+; ---- text: a line buffer, one DMA job per block of rows ------------------------------------------
+; A piece of text (at most DT_MAXN characters) is first built unshifted in a line buffer in the
+; bitplane layout, a character's 8 rows being 8 consecutive bytes: BUF, the 384 bytes right above
+; plane 0's picture (the VIC never shows them). It holds the final plane values, foreground and
+; background already mixed. Its full screen bytes then go to the plane by DMAgic COPY in XY mode,
+; both sides XY (the buffer is at XY line 200, column 0), the barrel shifter set to tx & 7. The shifter
+; puts zeros into the first byte of a row, so the first full byte gets its missing top bits from the
+; CPU, and the partial bytes at both ends (text start and end, the clip's edges) are merged by the CPU
+; under their masks through the DAT port. The text's background is part of the line, so the old
+; row turns into the new one with no empty moment.
+BUF     = PLANE + 16000         ; the line buffer, character k at BUF + k * 8
+DT_MAXN = 47                    ; characters in a piece (BUF holds 48 cells)
+dtn     !byte 0                 ; characters in this piece
+dtlob   !byte 0                 ; first byte column the visible text touches
+dtf0    !byte 0                 ; first full byte column
+dtcn    !byte 0                 ; full byte columns (the DMA's width)
+dtm     !byte 0                 ; the mask dt_edge merges under
+zcol    !fill 8, 0              ; a blank character cell (the carry in of the first column)
 
-; draw_text: tlen characters (ASCII, bit 7 ignored) from sptr at (tx, ty), opaque in
-; fgc on bgc, 8x8 cells; tflags bit 0 = bold. tx is advanced past the text.
-; Uses A, X, Y, t-registers, ptr, ptr2.
+; draw_text: tlen characters (ASCII, bit 7 ignored) from sptr at (tx, ty), opaque in fgc on bgc,
+; 8x8 cells, only inside the clip; tflags bit 0 = bold, bit 1 = draw stars instead of the characters. tx is advanced past the text (up to the
+; clip's right edge). Plane 0 only when fplanes = 1. Leaves plane 0 mapped. Uses A, X, Y, t-registers,
+; ptr, ptr2, bc, bc1, m0, m1, rows, plane, gsh, gy, tchar, pval, pmD.
 draw_text
-        lda #0                  ; tchar = 0
+        lda tlen                ; no characters: nothing to do
+        bne +
+        rts
++       lda #0                  ; the CPU sees plane 0 (the line buffer is above its picture)
+        jsr set_plane
+        lda #0                  ; tchar = the first character of the next piece
         sta tchar
 dt_next
-        lda tchar               ; all characters drawn?
+        lda tchar               ; all characters done?
         cmp tlen
         bcc +                   ; no
         rts                     ; done
-+       lda tx                  ; stop at the clip's right edge
++       lda tx                  ; at or past the clip's right edge: done
         cmp clip_x1
         lda tx+1                ; (16-bit compare tx with clip_x1)
         sbc clip_x1+1
         bcc +
         rts
-+       clc                     ; skip a cell left of the clip
++       clc                     ; a cell left of the clip is skipped: t1:t0 = tx + 8
         lda tx
         adc #8
         sta t0
@@ -872,161 +838,410 @@ dt_next
         cmp t0
         lda clip_x0+1
         sbc t1
-        lbcs dt_adv             ; clip_x0 >= x + 8
-        ldy tchar               ; glyph address = FONT + (c & $7F) * 8
-        lda (sptr),y            ; the character
-        and #$7f                ; bit 7 ignored
-        sta ptr2                ; ptr2 = c * 8 ...
-        lda #0
-        sta ptr2+1
-        asl ptr2
-        rol ptr2+1
-        asl ptr2
-        rol ptr2+1
-        asl ptr2
-        rol ptr2+1
-        clc                     ; ... + FONT (the font is page aligned)
-        lda ptr2+1
-        adc #>FONT
-        sta ptr2+1              ; ptr2 = glyph address
-        lda tx+1                ; byte column and shift
-        sta t1
-        lda tx
-        and #7
-        sta gsh                 ; gsh = x & 7: shift of the glyph in its byte
-        lda tx
-        lsr t1
-        ror
-        lsr t1
-        ror
-        lsr t1
-        ror
-        sta bc                  ; bc = x >> 3
-        jsr colmask             ; m0: the left byte, m1: the right byte
-        ldx gsh
-        and lmask,x             ; only the pixels the glyph covers in the left byte
-        sta m0                  ; m0 = left byte mask
-        lda gsh                 ; no shift: no right byte
-        beq +
-        lda bc
-        clc
-        adc #1                  ; the next byte column
-        jsr colmask             ; its clip mask
-        ldx gsh
-        sta t0
-        lda lmask,x
-        eor #$ff                ; the pixels the glyph covers in the right byte
-        and t0                  ; within the clip
-+       sta m1                  ; m1 = right byte mask
-        ora m0                  ; nothing visible?
-        lbeq dt_adv             ; then next character
-        ldy #0                  ; the 8 rows, shifted right by gsh: gbh = left byte, gbl = right
-dt_glyph
-        lda (ptr2),y            ; glyph row
-        bbr0 tflags,+           ; not bold: skip
-        sta t0                  ; bold: the row ORed with itself one pixel on
-        lsr                     ; row shifted one pixel right
-        ora t0                  ; row ORed with itself: bold
-+       sta t0                  ; t0 = row (left part)
-        lda #0                  ; t1 = bits shifted out to the right
-        sta t1
-        ldx gsh                 ; X = shift
-        beq +                   ; no shift
-dt_sh   lsr t0                  ; shift the 16-bit row right
-        ror t1                  ; bits go to the right byte
-        dex                     ; shifts left
-        bne dt_sh               ; loop
-+       lda t0
-        sta gbh,y               ; gbh = left byte of the row
+        bcc dt_piece            ; clip_x0 < tx + 8: the cell shows
+        lda t0                  ; skipped: tx += 8, next character
+        sta tx
         lda t1
-        sta gbl,y               ; gbl = right byte of the row
-        iny                     ; next row
-        cpy #8                  ; 8 rows
-        bne dt_glyph            ; loop
+        sta tx+1
+        inc tchar
+        bra dt_next
+dt_piece                        ; a piece: the characters from tchar whose cells reach the clip
+        sec                     ; n = characters left, at most DT_MAXN
+        lda tlen
+        sbc tchar
+        cmp #DT_MAXN+1
+        bcc +
+        lda #DT_MAXN
++       sta dtn
+        lda tx                  ; s = tx & 7, the first byte column bc = tx >> 3
+        and #7
+        sta gsh
+        lda tx+1
+        sta t1
+        lda tx
+        jsr dt_shr3             ; A = t1:A >> 3
+        sta bc
+        lda tx                  ; lo = max(tx, clip_x0) in t1:t0
+        sta t0
+        lda tx+1
+        sta t1
+        lda t0
+        cmp clip_x0
+        lda t1
+        sbc clip_x0+1
+        bcs +
+        lda clip_x0
+        sta t0
+        lda clip_x0+1
+        sta t1
++       lda t0                  ; m0 = the mask from lo's pixel on, dtlob = lo's byte column
+        and #7
+        tax
+        lda lmask,x
+        sta m0
+        lda t0
+        jsr dt_shr3             ; A = t1:A >> 3
+        sta dtlob
+        lda dtn                 ; t1:t0 = 8 * n
+        jsr dt_x8
+        sec                     ; the text's last pixel = tx + 8 * n - 1
+        lda t0
+        sbc #1
+        sta t0
+        lda t1
+        sbc #0
+        sta t1
+        clc
+        lda tx
+        adc t0
+        sta t0
+        lda tx+1
+        adc t1
+        sta t1
+        sec                     ; t7:t6 = the clip's last pixel
+        lda clip_x1
+        sbc #1
+        sta t6
+        lda clip_x1+1
+        sbc #0
+        sta t7
+        lda t0                  ; last = min(text's last pixel, clip's last pixel)
+        cmp t6
+        lda t1
+        sbc t7
+        bcc +
+        lda t6
+        sta t0
+        lda t7
+        sta t1
++       lda t0                  ; m1 = the mask up to the last pixel, bc1 = its byte column
+        and #7
+        tax
+        lda rmask,x
+        sta m1
+        lda t0
+        jsr dt_shr3             ; A = t1:A >> 3
+        sta bc1
+        lda ty                  ; the rows: ys = max(ty, clip_y0)
+        cmp clip_y0
+        bcs +
+        lda clip_y0
++       sta t2                  ; t2 = first line
+        lda ty                  ; ye = min(ty + 8, clip_y1)
+        clc
+        adc #8
+        bcc +
+        lda #$ff                ; (below the screen)
++       cmp clip_y1
+        bcc +
+        lda clip_y1
++       sec
+        sbc t2                  ; rows = ye - ys
+        lbcc dt_adv             ; none visible
+        lbeq dt_adv
+        sta rows
+        lda t2                  ; gy = the first glyph row shown
+        sec
+        sbc ty
+        sta gy
         lda #0                  ; plane 0 first
-        sta plane               ; current plane
+        sta plane
 dt_plane
-        lda plane
-        jsr set_plane           ; map the plane
-        lda fgc                 ; plane values of foreground and background
-        ldx plane               ; X = plane
-        beq +                   ; plane 0: fg as is
-        lsr                     ; plane 1: use colour bit 1
-+       and #1                  ; this plane's bit
+        lda fgc                 ; this plane's bit of the foreground and background: $FF or $00
+        ldx plane
         beq +
-        lda #$ff                ; set: all pixels
-+       sta pmF                 ; pmF = foreground byte
+        lsr                     ; plane 1: colour bit 1
++       and #1
+        beq +
+        lda #$ff
++       sta t0                  ; t0 = foreground byte
         lda bgc
-        ldx plane               ; X = plane
+        ldx plane
         beq +
         lsr
-+       and #1                  ; this plane's bit
++       and #1
         beq +
         lda #$ff
 +       sta pval                ; pval = background byte
-        eor pmF                 ; fg XOR bg
-        sta pmD                 ; pmD = fg XOR bg
-        ldx #0                  ; X = glyph row
-dt_row
-        txa                     ; screen row = ty + glyph row
-        clc
-        adc ty                  ; add ty
-        bcs dt_rnext            ; below the screen
-        cmp clip_y0             ; above the clip?
-        bcc dt_rnext            ; skip the row
-        cmp clip_y1             ; below the clip?
-        bcs dt_rnext            ; skip the row
-        tay                     ; ptr = row address + (tx & $FFF8)
-        lda tx
-        and #$f8
-        clc
-        adc ROWTAB_L,y
-        sta ptr                 ; ptr low
-        lda tx+1                ; add the high byte
-        adc ROWTAB_H,y
-        sta ptr+1               ; ptr high
-        ldy #0                  ; left byte at offset 0
-        lda m0                  ; nothing visible there?
-        beq +                   ; skip the left byte
-        lda gbh,x               ; byte = bg ^ (glyph & (fg ^ bg)), written under mask m0
-        and pmD
-        eor pval
-        eor (ptr),y
-        and m0                  ; only the bits under the mask change
-        eor (ptr),y
-        sta (ptr),y             ; write the byte
-+       lda m1                  ; right byte visible?
-        beq dt_rnext            ; no
-        ldy #8                  ; next byte column
-        lda gbl,x               ; right byte of the glyph row
-        and pmD
-        eor pval
-        eor (ptr),y
-        and m1                  ; only the bits under the mask change
-        eor (ptr),y
-        sta (ptr),y             ; write the byte
-dt_rnext
-        inx                     ; next glyph row
-        cpx #8                  ; 8 rows
-        bne dt_row              ; loop
-        lda plane               ; first plane done?
-        bne +                   ; second plane done
-        inc plane               ; do plane 1
-        lda fplanes             ; plane 1 left out: done
+        eor t0
+        sta pmD                 ; pmD = foreground XOR background
+        jsr dt_build            ; the line buffer for this plane
+        jsr dt_blit             ; and onto the screen
+        lda plane               ; plane 1 next, unless left out
+        bne dt_adv
+        inc plane
+        lda fplanes
         and #2
-        lbne dt_plane           ; next plane
-+       lda #0                  ; back to plane 0 for the other drawing code
-        jsr set_plane           ; map plane 0
-dt_adv  clc
-        lda tx                  ; tx += 8
-        adc #8
+        bne dt_plane
+dt_adv  lda dtn                 ; tx += 8 * n, tchar += n
+        clc
+        adc tchar
+        sta tchar
+        lda dtn
+        jsr dt_x8
+        clc
+        lda tx
+        adc t0
         sta tx
+        lda tx+1
+        adc t1
+        sta tx+1
+        jmp dt_next             ; next piece
+
+; dt_shr3: A = (t1:A) >> 3 (t1 shifted too). dt_x8: t1:t0 = A * 8. Uses A.
+dt_shr3
+        lsr t1
+        ror
+        lsr t1
+        ror
+        lsr t1
+        ror
+        rts
+dt_x8
+        sta t0
+        lda #0
+        sta t1
+        asl t0
+        rol t1
+        asl t0
+        rol t1
+        asl t0
+        rol t1
+        rts
+
+; dt_build: the piece's n characters from sptr + tchar into BUF for this plane (pval, pmD): each
+; glyph row as bg ^ (glyph & (fg ^ bg)), bold = the row ORed with itself one pixel on. Uses A, X, Y,
+; ptr, ptr2, t0, t5.
+dt_build
+        lda #<BUF               ; ptr = BUF, character cell 0
+        sta ptr
+        lda #>BUF
+        sta ptr+1
+        ldx tchar               ; X = the character, t5 = one past the last
+        txa
+        clc
+        adc dtn
+        sta t5
+db_chr  txa
+        tay
+        lda (sptr),y            ; the character
+        bbr1 tflags,+           ; (tflags bit 1: every character is a star)
+        lda #'*'
++       and #$7f                ; bit 7 ignored
+        sta t0
+        asl                     ; ptr2 = FONT + c * 8 (the font is page aligned)
+        asl
+        asl
+        sta ptr2
+        lda t0
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        ora #>FONT
+        sta ptr2+1
+        ldy #7                  ; the 8 rows
+db_row  lda (ptr2),y
+        bbr0 tflags,+           ; not bold: as is
+        sta t0                  ; bold: the row ORed with itself one pixel on
+        lsr
+        ora t0
++       and pmD                 ; bg ^ (glyph & (fg ^ bg))
+        eor pval
+        sta (ptr),y             ; into the cell
+        dey
+        bpl db_row
+        clc                     ; next cell: ptr += 8
+        lda ptr
+        adc #8
+        sta ptr
         bcc +
-        inc tx+1
-+       inc tchar               ; next character
-        jmp dt_next             ; loop
-gbh     !fill 8, 0              ; glyph rows, left bytes
-gbl     !fill 8, 0              ; glyph rows, right bytes
+        inc ptr+1
++       inx                     ; next character
+        cpx t5
+        bne db_chr
+        rts
+
+; dt_blit: BUF onto this plane's screen: the full byte columns by DMA, then the CPU's bytes. Uses
+; A, X, Y, t0-t6, ptr, ptr2.
+dt_blit
+        sec                     ; dtcn = touched byte columns - the partial ones at the ends
+        lda bc1
+        sbc dtlob
+        inc
+        sta dtcn
+        ldx dtlob               ; X = the first full column
+        lda m0                  ; the first byte partial: not a full one
+        cmp #$ff
+        beq +
+        dec dtcn
+        inx
++       stx dtf0
+        lda m1                  ; the last byte partial too
+        cmp #$ff
+        beq +
+        dec dtcn
++       lda dtcn                ; no full byte (0, or below 0 for one partial byte): edges only
+        beq db_edges
+        bmi db_edges
+        jsr dt_dma              ; the full bytes by DMA
+        lda gsh                 ; shifted: the first full byte lacks the previous cell's bits
+        beq db_edges
+        lda #$ff                ; rewrite it whole (its cell and the one before)
+        sta dtm
+        lda dtf0
+        jsr dt_edge
+db_edges
+        lda dtlob               ; one byte only: its mask is m0 & m1
+        cmp bc1
+        bne +
+        lda m0
+        and m1
+        cmp #$ff                ; full: the DMA did it
+        beq db_end
+        sta dtm
+        lda dtlob
+        jmp dt_edge
++       lda m0                  ; the first byte partial?
+        cmp #$ff
+        beq +
+        sta dtm
+        lda dtlob
+        jsr dt_edge
++       lda m1                  ; the last byte partial?
+        cmp #$ff
+        beq db_end
+        sta dtm
+        lda bc1
+        jmp dt_edge
+db_end  rts
+
+; dt_dma: the dtcn full byte columns from dtf0, glyph rows gy .. gy + rows - 1, by COPY jobs of at
+; most 128 bytes (a UART byte is never kept waiting): source XY line 200 + row, column dtf0 - bc (the
+; line buffer), destination XY line ty + row, column dtf0, in this plane's bank; the shifter = gsh.
+; Uses A, X, Y, t0-t6 and the blit list.
+dt_dma
+        lda dtcn                ; columns, XY modulo = 128 - columns + 1
+        sta bv_cnt
+        lda #129
+        sec
+        sbc dtcn
+        sta bv_mod
+        lda gsh                 ; location 4, H640, the shift
+        ora #$48
+        sta bv_misc
+        lda plane               ; destination bank = the plane
+        sta bv_dst+2
+        lda #<128               ; rows a job = 128 / columns
+        sta t0
+        lda #>128
+        sta t1
+        ldx dtcn
+        jsr div16_8
+        sta t3
+        lda gy                  ; t4 = next glyph row, t5 = rows left
+        sta t4
+        lda rows
+        sta t5
+dd_job  lda t5                  ; rows of this job = min(rows left, t3)
+        cmp t3
+        bcc +
+        lda t3
++       sta bv_cnt+1
+        sec                     ; source pointer: line 200 + row, column dtf0 - bc
+        lda dtf0
+        sbc bc
+        tax
+        lda t4
+        clc
+        adc #200
+        jsr bv_xy
+        sta bv_src+1
+        stx bv_src
+        ldx dtf0                ; destination pointer: line ty + row, column dtf0
+        lda t4
+        clc
+        adc ty
+        jsr bv_xy
+        sta bv_dst+1
+        stx bv_dst
+        jsr bv_go               ; run the job
+        lda t4                  ; next block of rows
+        clc
+        adc bv_cnt+1
+        sta t4
+        lda t5
+        sec
+        sbc bv_cnt+1
+        sta t5
+        bne dd_job
+        lda #0                  ; the blit list as blit_v expects it: bank 0, no shift
+        sta bv_dst+2
+        lda #$48
+        sta bv_misc
+        rts
+
+; dt_edge: screen byte column A of this plane, glyph rows gy .. gy + rows - 1, merged under the mask
+; dtm: the new byte = (previous cell << (8 - s)) | (this cell >> s), the cells being the line buffer's
+; at column A - bc and the one before (blank before the first). Read and written through the DAT port.
+; Uses A, X, Y, t0-t3, ptr, ptr2.
+dt_edge
+        sta $d03c               ; DAT column (BPX)
+        sec
+        sbc bc                  ; the cell: A = column - bc
+        sta t2
+        jsr dt_x8               ; ptr = BUF + 8 * cell
+        clc
+        lda t0
+        adc #<BUF
+        sta ptr
+        lda t1
+        adc #>BUF
+        sta ptr+1
+        lda #<zcol              ; ptr2 = the cell before: blank for the first
+        sta ptr2
+        lda #>zcol
+        sta ptr2+1
+        lda t2
+        beq +
+        lda ptr                 ; not the first: ptr - 8
+        sec
+        sbc #8
+        sta ptr2
+        lda ptr+1
+        sbc #0
+        sta ptr2+1
++       ldy gy                  ; Y = glyph row
+        lda rows
+        sta t3                  ; t3 = rows left
+de_row  lda (ptr2),y            ; t1:t0 = previous cell : this cell, shifted right by s
+        sta t1
+        lda (ptr),y
+        sta t0
+        ldx gsh
+        beq +
+-       lsr t1
+        ror t0
+        dex
+        bne -
++       tya                     ; the screen row = ty + glyph row
+        clc
+        adc ty
+        sta $d03d               ; DAT row (BPY)
+        ldx plane               ; the plane's DAT port
+        lda dtm                 ; the bits kept: old & ~mask
+        eor #$ff
+        and $d040,x
+        sta t1
+        lda t0                  ; the new bits: byte & mask
+        and dtm
+        ora t1
+        sta $d040,x
+        iny                     ; next row
+        dec t3
+        bne de_row
+        rts
 
 ; text_ps: draw the length-prefixed string at sptr like draw_text. Uses as draw_text.
 ; text_ps: draw the length-prefixed string at sptr (see draw_text). Uses as draw_text.

@@ -667,13 +667,17 @@ app_tick
         lda frames
         sec
         sbc last_rx
-        sta u0
+        sta u0                  ; u0 = low byte of the difference
         lda frames+1
         sbc last_rx+1
         cli
-        cmp #>1500              ; more than 30 s (1500 frames at 50 Hz)?
+        cmp #>1500              ; 30 s = 1500 frames at 50 Hz: compare the 16-bit difference exactly
+        bcc +                   ; high byte below: not yet
+        bne at_ping             ; high byte above: yes
+        lda u0
+        cmp #<1500              ; equal: the low byte decides
         bcc +
-        lda frames
+at_ping lda frames
         sta last_rx
         lda frames+1
         sta last_rx+1
@@ -787,7 +791,6 @@ sn_dig  ldy #0                  ; digit = how often the power of ten fits
 +       tya
         ora #'0'                ; ASCII digit
         jsr sb_ch
-        sty u3
         lda #1
         sta u3
 ++      inx

@@ -355,8 +355,10 @@ row_band
         sta rh
         rts
 
-; row_draw: screen row v3 (row rv_r, row_has said yes): a list's selection navy, the text.
-; The band must be white already. Uses everything but v-registers and gi.
+; row_draw: screen row v3 (row rv_r, row_has said yes): a list's selection navy, the text. The band
+; need not be cleared: the text carries its own background (draw_text paints every pixel of its
+; cells), so only the 2 pixels left of the text and the rest of the band right of it are filled,
+; first, and then the text replaces the old row in one go. Uses everything but v-registers and gi.
 row_draw
         jsr rv_row              ; the row's text into LBUF
         jsr row_band            ; R = its band
@@ -366,10 +368,14 @@ row_draw
         sta fgc
         lda #C_WHITE
         sta bgc
+        lda #1                  ; plane 0 only: plane 1 is 0 in a text area and stays 0
+        sta fplanes
         ldx gi                  ; a list box?
         lda g_kind,x
         cmp #K_LISTBOX
         bne +
+        lda #3                  ; a list: both planes (a selection bar may have been here)
+        sta fplanes
         lda g_vh,x              ; selected row = g_v of the gadget (16 bit)
         bne +
         lda rv_r+1
@@ -377,8 +383,6 @@ row_draw
         lda g_vl,x
         cmp rv_r
         bne +
-        lda #C_NAVY             ; navy band for the selected row
-        jsr r_fill
         lda #C_WHITE            ; white on navy
         sta fgc
         lda #C_NAVY
@@ -390,6 +394,41 @@ row_draw
         lda rx+1
         adc #0
         sta tx+1
+        clc                     ; rd_end = the band's right end
+        lda rx
+        adc rw
+        sta rd_end
+        lda rx+1
+        adc rw+1
+        sta rd_end+1
+        lda #2                  ; the 2 pixels left of the text in the band's colour
+        sta rw
+        lda #0
+        sta rw+1
+        lda bgc
+        jsr r_fill
+        lda LBUF                ; the text's width: 8 * length
+        jsr dt_x8
+        clc                     ; right strip from tx + 8 * length to the band's end
+        lda tx
+        adc t0
+        sta rx
+        lda tx+1
+        adc t1
+        sta rx+1
+        sec
+        lda rd_end
+        sbc rx
+        sta rw
+        lda rd_end+1
+        sbc rx+1
+        sta rw+1
+        bcc +                   ; the text reaches past the band: no strip
+        ora rw
+        beq +                   ; nothing left
+        lda bgc
+        jsr r_fill
++
         lda #<(LBUF+1)          ; sptr = LBUF text (after the length byte)
         sta sptr
         lda #>(LBUF+1)
@@ -398,15 +437,11 @@ row_draw
         sta tlen
         lda #0                  ; no text flags
         sta tflags
-        lda bgc                 ; black on white: plane 1 is 0 there and stays 0
-        cmp #C_WHITE
-        bne +
-        lda #1                  ; draw into plane 0 only
-        sta fplanes
-+       jsr draw_text           ; draw it
+        jsr draw_text           ; draw it: its background is part of the line
         lda #3                  ; both planes again
         sta fplanes
         rts                     ; return
+rd_end  !word 0                 ; the band's right end (row_draw)
 
 ; rows_mark: after a draw of gi (rv_ variables current, sb_at = the thumb as drawn): the
 ; drawn state. A whole draw sets it. A draw that was cut off (another window, a toast) keeps
@@ -1252,10 +1287,15 @@ rf_copy
         jmp blit_v              ; the vertical block copy, then return
 +       rts                     ; return
 
-; rf_row: screen row v3: its band white (a text view: plane 0 only, see rf_copy; a list
-; both planes, its selection may have been there), then its text if it has one.
+; rf_row: screen row v3: its text if it has one (row_draw: its background comes with it, so
+; the old row turns into the new one in one go), else the band white (a text view: plane 0 only,
+; see rf_copy; a list both planes, its selection may have been there).
 rf_row
-        jsr row_band            ; R = the row's band
+        lda v3                  ; screen row
+        jsr row_has             ; does it show a row?
+        bcc +
+        jmp row_draw            ; yes: draw it (band and text)
++       jsr row_band            ; R = the row's band
         ldx gi
         lda g_kind,x            ; a text view: only plane 0
         cmp #K_TEXTVIEW
@@ -1266,11 +1306,7 @@ rf_row
         jsr r_fill
         lda #3                  ; both planes again
         sta fplanes
-        lda v3                  ; screen row
-        jsr row_has             ; does it show a row?
-        bcc +
-        jmp row_draw            ; draw its text and return
-+       rts                     ; return
+        rts                     ; return
 
 rows_whole !byte 0              ; 1: every redraw is whole (switch for tests)
 rf_top  !word 0                 ; the new top row, absolute
