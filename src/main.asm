@@ -1,5 +1,6 @@
 ; -----------------------------------------------------------------------------
 ; C65 MegaNet chat client: start-up and main loop.
+; Copyright (C) 2026 Robert Steffens. GPL-3.0-or-later; see LICENSE.
 ; Build: acme -f cbm -l build/meganet.sym -r build/meganet.lst -o build/meganet.prg src/main.asm
 ; Started from BASIC (RUN); takes the machine over: ROM banked out, own interrupts,
 ; 640x200 bitplanes. Conventions: B = $00 and Z = 0 throughout the main program.

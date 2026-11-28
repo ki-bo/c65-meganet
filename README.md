@@ -26,4 +26,10 @@ The C65's UART runs at 19200 baud with RTS/CTS. Any modem that understands `ATZ`
 - `tools/emu.py`: a rough desk check of the program's own logic. It needs a 65CE02 reference model
   (`$C65_REF_TOOLS`) and a C65 ROM image (`$C65_ROM`); neither is part of this repository.
 
+## Licence
+
+Copyright (C) 2026 Robert Steffens.
 Written with genAI tools.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License version 3 or (at your option) any later version. It comes with no warranty. See `LICENSE`.
