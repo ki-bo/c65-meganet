@@ -44,7 +44,7 @@ server-src/meganet/protocol.py, read as documentation).
   `font.asm`), LBUF $0C00, the rows gadgets' drawn state $0C80-$0DF9 and $0F06-$0FC2 (per gadget: top row high
   byte, drawn top, rows, selection, thumb, changed rows), pointer sprites $0E00 (pointers $0FF8, matrix $0800),
   debug mailbox $0F00-$0F05 (cleared at the start), receive ring $1000-$1FFF, program $2001-$7FFF (it ends at
-  $792F: 1744 bytes free), menu labels $0400, window and gadget tables $C000, menu tables $C700, frame
+  $7931: 1742 bytes free), menu labels $0400, window and gadget tables $C000, menu tables $C700, frame
   buffer $C800 (2 KB), gadget texts $E000 (63 x 128). Bank 1: eleven 4 KB row stores, eight at $10000-$17FFF and
   three at $1C000-$1EFFF (above plane 1, below the colour RAM): a list box 64 rows of 63 characters, a drop-down
   128 rows of 31, an edit area 32 lines of 63 (mapped at $8000 while used), a text view its packed line ring.
@@ -113,9 +113,9 @@ server-src/meganet/protocol.py, read as documentation).
   changed is not used), reads the 1351 (POTs in SLOW, port 1 by default, port 2 by the connect window's check box)
   and moves two sprites (white fill over black outline). The frame part re-enables interrupts so UART bytes are
   taken during it.
-- 1351 reading as the ROM's MOUSE ON driver does: the port stays selected from the end of one frame's work to the
+- 1351 reading (behaves like BASIC's MOUSE ON, own code): the port stays selected from the end of one frame's work to the
   next frame's POT read (the keyboard scan in between re-selects it at its end); one reading a frame in SLOW;
-  movement = (new - old) mod 128 as -64..63 with the noise bit dropped, applied in full, no acceleration; one step
+  movement = (new - old) mod 128 as -64..63, -1..1 ignored as noise, halved, applied in full, no acceleration; one step
   = one sprite pixel (2 screen pixels) across, one line down. Pointer: sprites 0/1, X = 24 + x / 2 (320 grid),
   Y = 50 + y, the arrow's tip at sprite pixel 0,0.
 - Debug mouse mailbox at $0F00 (bank 0), for `c65 poke`: +0/+1 x (0-639, little-endian), +2 y (0-199), +3 buttons

@@ -220,23 +220,21 @@ mouse_pots
         rts
 mouse_first !byte 0
 
-; mdelta: X = 0 (x) or 1 (y). A = signed movement (in steps of two POT counts); the old
-; value is replaced only when it moved (so slow motion adds up). Uses A, Y.
+; mdelta: X = 0 (x) or 1 (y). A = signed movement in steps of two POT counts. The POT value
+; is a 7-bit position (bit 0 is noise), so the difference is taken mod 128, sign-extended
+; from bit 6 and halved; a difference of -1..1 counts as no movement. The old value is
+; replaced only when the pointer moves, so slow motion adds up. Uses A, Y.
 mdelta
         lda mouse_new,x
         sec
         sbc mouse_old,x
-        and #$7f
-        cmp #$40
-        bcs md_neg
-        lsr                     ; 0-63: the noise bit dropped
-        beq md_none
-        bra md_take
-md_neg  ora #$c1                ; -64..-1, the noise bit set as the ROM's driver does
-        cmp #$ff
-        beq md_none
-        sec
-        ror
+        asl                     ; bit 6 into the sign, then back: -64..63
+        asr
+        tay
+        iny                     ; -1..1 (Y+1 = 0..2): only noise, keep the old value
+        cpy #3
+        bcc md_none
+        asr                     ; halved, rounded down (keeps the sign)
 md_take pha
         lda mouse_new,x
         sta mouse_old,x
