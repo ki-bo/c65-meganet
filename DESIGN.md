@@ -1,0 +1,203 @@
+# C65 MegaNet chat client: design
+
+A C65 program that joins the chat of a MegaNet server (xlar54/meganet, Python server, TCP port 6400)
+through the C65's UART and a virtual Hayes modem in the C65 Remote app.
+
+    C65 program --4510 UART--> user-port bridge --TCP tunnel 6510--> Mac app (virtual modem) --TCP--> server
+
+## Scope
+
+Only sign-on and chat: the server's sign-on result, menu bar (to reach Areas > Chat Rooms), the Chat Rooms
+window (room list, Go), a chat room window (text view of lines, people list, text box, Send, Rooms..., Leave),
+alerts, and closing windows. Everything else the server sends is skipped by its frame length (games, file
+library, pictures, desk icons, ticker, badges, sounds, skins). No meganet code is used anywhere (the repo has no
+licence); everything is written from the protocol description (the MegaNet repository's docs/DESIGN.md and
+server-src/meganet/protocol.py, read as documentation).
+
+## The C65 program (this folder)
+
+- ACME, 4510, a PRG started with `c65 run`. ROM-free: it banks the ROM out, has its own IRQ, keyboard scan
+  (CIA-A matrix incl. the C65 extra keys) and drivers. It may copy the character set out of the ROM at start
+  (it is on the machine, not shipped).
+- Screen: VIC-III bitplane mode 640x200, 2 bitplanes (4 colours from the programmable palette; a third plane only
+  if needed). Server coordinates are pixels on 640x200, so they map 1:1. 8x8 font.
+- Mouse: 1351 in proportional mode as BASIC's MOUSE ON reads it (SID POT registers, port chosen by CIA-A), with a
+  hardware sprite pointer; the port is a setting (port 1 on the R3A unit). Keyboard works too: TAB between gadgets,
+  RETURN activates, typing into the focused text box.
+- UART: 4510 UART at $D600, receive by interrupt into a ring buffer; RTS (CIA-B PB1) dropped when the ring is
+  nearly full, CTS (PB6) honoured before sending (all lines high = on). Rate 19200 8N1.
+- Connection: the program talks Hayes to the modem: `ATZ`, `ATD127.0.0.1:6400` (host and port configurable on
+  the connect screen), waits for `CONNECT`, then speaks the MegaNet protocol (frames: u16 LE length incl. type,
+  u8 type, payload; strings u8 length + bytes). HELLO with protocol 1, its own build number, caps 0, name
+  "C65 MegaNet". Hang up: `+++` (guard times) and `ATH`, or DTR low.
+
+## Program as built (start-up, drawing, input, dialling, phone book, protocol, chat and the other areas)
+
+- Sources in `src/` (`main.asm` start-up and main loop, `gfx` planes/clip/fill/text, `font`, `irq` keyboard,
+  mouse and UART receive, `uart`, `modem`, `gui` windows and gadgets, `app` connect window, phone book, alerts
+  and hooks, `store` list, drop-down and edit rows, `net` deframer, sender and server messages, `menu` menu bar,
+  `widgets` drop-downs, edit areas, pop-up list and toast, `rows` drawing and scrolling of list boxes, text views
+  and edit areas with the cheap redraw, `ring` the text views' packed line rings and the RAM expansion).
+  `make` builds `build/meganet.prg` (BASIC line `BANK 0 : SYS 8214`), `make run` = `c65 run build/meganet.prg`.
+- Memory (bank 0): base page and stack, row table $0200, font $0800 (128 glyphs by ASCII code, copied from the
+  ROM's lower-case set at $2D800 through a temporary MAP; missing ASCII glyphs and GUI symbols drawn in
+  `font.asm`), LBUF $0C00, the rows gadgets' drawn state $0C80-$0DF9 and $0F06-$0FC2 (per gadget: top row high
+  byte, drawn top, rows, selection, thumb, changed rows), pointer sprites $0E00 (pointers $0FF8, matrix $0800),
+  debug mailbox $0F00-$0F05 (cleared at the start), receive ring $1000-$1FFF, program $2001-$7FFF (it ends at
+  $792F: 1744 bytes free), menu labels $0400, window and gadget tables $C000, menu tables $C700, frame
+  buffer $C800 (2 KB), gadget texts $E000 (63 x 128). Bank 1: eleven 4 KB row stores, eight at $10000-$17FFF and
+  three at $1C000-$1EFFF (above plane 1, below the colour RAM): a list box 64 rows of 63 characters, a drop-down
+  128 rows of 31, an edit area 32 lines of 63 (mapped at $8000 while used), a text view its packed line ring.
+- Text view lines: a packed ring per view, reached by DMA only (`ring.asm`): a table of N line offsets (3 bytes
+  each) and a text area holding the lines one after the other as a length byte plus the text, wrapping at its
+  end. Line numbers count up from the oldest kept; line L's offset is entry L mod N, so stepping back or jumping
+  to any line is one 3-byte read. When the text or the table is full, the oldest lines go. In the view's 4 KB
+  store: N = 256 and 3328 bytes of text, about 158 lines of typical chat (a spacer line and a line of about 40
+  characters a message, about 21 bytes a line), at most 255. With the RAM expansion: one of four 256 KB slots at
+  $400000 + k * $40000, N = 8192 (a 24 KB table) and 237568 bytes of text, at most 8191 lines (about 4000
+  messages); a fifth text view at once uses its store. The view's top row is 16 bits (g_scr, g_scrh).
+- RAM expansion: probed at the start. $D0A0 written 0 must read back with bit 7 clear (without the controller it
+  reads $FF); then a pattern written by DMA to $400C00 must read back from there and must not show up at $0C00
+  (without the RAM, $40xxxx mirrors internal RAM by A16); nothing else is written there before. The connect window
+  shows "RAM expansion: 1 MB" or "none".
+- Planes: plane 0 at $08000, plane 1 at $18000 ($D033/$D034 = $88), both seen by the CPU at $8000-$BFFF: plane 0
+  unmapped, plane 1 with blocks 4-5 mapped (offset $10000); the drawing code switches per plane. B = 0 and Z = 0
+  in the main program. Palette 0-3 in RAM ($D030 PAL): black, white, grey, navy. Desktop black with the
+  "C65 MegaNet" logo until sign-on.
+- Fills: a rectangle's full bytes go to the DMAgic, one FILL job per plane in XY mode (CMD_HI $0C, location 4,
+  H640; at most 256 bytes a job so a UART byte is never kept waiting); the partial edge bytes are read, masked and
+  written through the VIC-III DAT ports ($D03C/$D03D, $D040/$D041), so the planes need no MAP switch. A plane mask
+  (`fplanes`) leaves plane 1 out where it is known to be 0 (fills and glyphs black or white on white). Frames,
+  separators, scroll bars and window backgrounds all go through this fill. Glyphs stay on the CPU path (mapped
+  planes): a glyph is 8 bytes per plane, too short for a job's 12-cycle list fetch to pay off. Expected gain for a
+  window background (400 x 150 pixels, about 15 KB over both planes): about 120 000 CPU cycles before, about
+  15 000 DMA cycles plus 60 list fetches now, so several times faster even with the bitplane fetches taking bus
+  cycles.
+- Windows: frame and title bar as the protocol counts them (client area at x+4, y+14); z-order list, redraw of a
+  rectangle = desktop and every window back to front clipped to it; a gadget of the top window is drawn alone.
+  Kinds: label, button, text box, password, check box, radio, group line, list box, text view, progress,
+  drop-down, edit area; images are grey placeholders.
+- Drop-down: the selected row and an arrow box; a click or SPACE opens a pop-up list (client window $F2 under it,
+  or as high as the bar, up to 10 rows and a scroll bar) sharing the drop-down's store; a click on a row or
+  RETURN picks it (SELECT at once), ESC or a press beside it closes it. UP / DOWN on the focused drop-down pick
+  the row above / below directly.
+- Edit area: up to 32 lines of (w - 17) / 8 columns (at most 63); typing wraps at the last space (the word goes
+  onto a new line below), RETURN splits a line, DEL at a line's start joins it to the line above if it fits,
+  arrows and HOME move the caret, a click places it. Before a CLICK the client sends a TEXT for every edit area of
+  the window (after the VALUEs), trailing empty lines left out.
+- TOAST: a box at the bottom right for the given seconds, over everything, no input. NOTIFY (menu-bar icons),
+  DESK_ICON / DESK_LINE / DESK_BADGE, TICKER and the picture, sound and file messages are skipped.
+- List boxes, text views, edit areas (`rows.asm`): rows of 8 pixels from 3 pixels in, a scroll bar 11 wide: an
+  arrow box at each end (held down: repeats after 25 frames every 3), the track (a press above or below the thumb:
+  a page), the thumb (dragged: the top row follows the pointer). The text view word-wraps at (w - 17) / 8 columns
+  and follows its last line unless scrolled up (then its lines stay in place while old ones go). Changes from the
+  server mark gadgets dirty, 1 = whole, 2 = the cheap redraw may do; the main loop draws them when the receive
+  ring is empty (or every 16 frames). NEEDTEXT buttons follow their text box.
+- Cheap redraw (lists and text views): each keeps its drawn state (top row, rows with text, selection, thumb,
+  changed list rows). A move by d rows (appends to a view that follows, arrows, held arrows, thumb drags, keys,
+  SET_VALUE), with d below the visible rows, copies the text area's plane 0 up or down by d * 8 lines with DMAgic
+  COPY in XY mode (only the rows that stay), then draws only the rows that became free and the thumb (its old
+  place grey, the new box). Plane 0 only: inside the white text area black is 0 and white is 1, plane 1 is 0;
+  glyphs on white go to plane 0 alone. A copy upwards runs top down; downwards both pointers count down from the
+  block's last byte (the F018B's S_DIR and D_DIR bits), so the overlap is safe. At most 128 bytes a COPY job
+  (two bus cycles a byte, so a job takes about as long as a 256-byte FILL). The full byte columns go by DMA; the
+  partial edge bytes at both ends go through the DAT port under their masks, so the frame, the scroll bar's arrows
+  and thumb and anything beside the gadget stay. A list's navy selection bar (colour 3) is the only plane-1
+  content there: it is never copied; its old and new rows are filled white or navy again and drawn. LIST_ROWS
+  redraws only the rows it changed, a selection change only the old and the new row. A whole repaint comes for a
+  jump of a page or more, a window that is not on top (another covers or clips it), an open menu, a toast over
+  the gadget, or a change that is not a move (SET_TEXT, flags). A draw that was cut off keeps the drawn state only
+  while it still matches the screen. Edit areas and drop-downs always repaint whole.
+- Input: raster interrupt at line 252 scans the keyboard (C65 column 8 through port E, CAPS LOCK, repeat after
+  25 frames every 3; a new key counts only when two scans in a row see it, and a scan in which the port-1 lines
+  changed is not used), reads the 1351 (POTs in SLOW, port 1 by default, port 2 by the connect window's check box)
+  and moves two sprites (white fill over black outline). The frame part re-enables interrupts so UART bytes are
+  taken during it.
+- 1351 reading as the ROM's MOUSE ON driver does: the port stays selected from the end of one frame's work to the
+  next frame's POT read (the keyboard scan in between re-selects it at its end); one reading a frame in SLOW;
+  movement = (new - old) mod 128 as -64..63 with the noise bit dropped, applied in full, no acceleration; one step
+  = one sprite pixel (2 screen pixels) across, one line down. Pointer: sprites 0/1, X = 24 + x / 2 (320 grid),
+  Y = 50 + y, the arrow's tip at sprite pixel 0,0.
+- Debug mouse mailbox at $0F00 (bank 0), for `c65 poke`: +0/+1 x (0-639, little-endian), +2 y (0-199), +3 buttons
+  (bit 0 left, bit 1 right), +4 go (1 = pointer to x/y, buttons as given until the next go; 2 = pointer to x/y and
+  a left click of 6 frames, 3 = a double click: two such clicks 8 frames apart); the raster IRQ takes it and clears go. +5 non-zero (or F3) shows the pointer's x,y
+  (and "*" while the left button is down) at the right end of the menu bar. The 1351 keeps working beside it.
+- UART 19200 (count 22; the C65 UART sends 8N2). Handshake lines on CIA-B port B, high = on: RTS (PB1) dropped at 3.5 KB in the ring
+  and raised below 2 KB, DTR (PB2) on, CTS (PB6) waited for before each byte; DCD is not relied on (CONNECT /
+  NO CARRIER come from the result codes). CIA-B PA2 is kept high so TXD reaches the user port.
+- Dialling: ring flushed, `ATZ` (again every 3 s until OK), `ATD` + the server field (or `ATDSn` when the field
+  still holds the selected phone book entry's host), CONNECT within 60 s (the LF after its CR is dropped).
+- Phone book (kept by the modem): at the start `ATZ`, after its OK `AT&Z?`; each answer line `n,NAME,HOST:PORT`
+  becomes a row of the connect window's list ("NAME  HOST:PORT"; slot and host kept in hidden rows of the list's
+  store), OK ends it; ERROR (a modem without a book) or no answer within 3 s leaves it empty with a note. A click
+  on a row puts its host into the Server field and its name into "Entry name", a double click connects. Save
+  sends `AT&Zn=NAME,HOST` (the selected slot, else the first free one; NAME 1-20 characters, no comma), Delete
+  `AT&Zn=` for the selected slot; then `AT&Z?` again. Both only while the modem is idle (not online).
+- Connect window (600 x 144 at 16,36): Server, Screen name, Password, the port-2 check box, Connect / Hang up,
+  status and RAM expansion lines on the left; the phone book list, Entry name, Save / Delete and the book's note on
+  the right. Two help lines under Server say what the modem dials (host, host:port, [IPv6]:port, port 23 if none,
+  a single digit 0-9 a book slot; it also skips spaces and a leading T or P), two under Save how saving works. Result lines skip non-ASCII bytes (the modem's RFC 2217 probe). Hang up / ESC:
+  1.4 s silence, `+++`, 1.4 s, `ATH`, OK. While dialling, ESC sends CR (stops the modem) and returns to idle.
+- Protocol: the deframer runs in the main loop on bytes from the ring; frames of the handled types (HELLO,
+  LOGIN_RESULT, WIN_OPEN/GADGET/WIN_DONE/WIN_CLOSE, SET_TEXT, SET_VALUE, LIST_ROWS, APPEND, FOCUS, SET_FLAGS,
+  ALERT, MENU, PONG) are collected (2 KB at most) and dispatched, all others skipped by length. After CONNECT the
+  client sends HELLO, then LOGIN with the connect window's name and password; on success the connect window is
+  hidden and the menu bar appears. A window is shown at WIN_DONE. Clicks send the window's text boxes as VALUE,
+  then CLICK; list rows SELECT (bit 15 for a double click within half a second); a close box WIN_CLOSED (the
+  window closes at once); menu items MENU_PICK; PING after 30 s without data. NO CARRIER in the data or a hang-up
+  ends the session: the server's windows go, the connect window returns with the reason.
+- Menu bar: the client's "MegaNet" title with "My Account..." (MENU_PICK $22) and "Hang up", then the server's
+  MENU entries. File Library, Games, Art Gallery, SID Music and Internet ($13-$16, $19) are not sent: an alert
+  says this client cannot show them. Keys: F1 opens (or
+  closes) the bar, LEFT / RIGHT change title, UP / DOWN item, RETURN picks, ESC closes.
+  Mouse: a press on a title opens it; while a menu is open the item under the pointer is highlighted (only the
+  old and new rows are redrawn), moving onto another title switches to it, and off the menu the highlight goes.
+  The highlight follows the pointer only when it moves, so a still pointer leaves the keyboard's row alone. A press
+  on an item picks it; press on a title, drag and release on an item picks it too.
+- Keys outside the menu: TAB / SHIFT-TAB focus (list boxes and text views included), RETURN presses the default
+  button, SPACE a focused button or check box, UP / DOWN / HOME move a focused list's selection. A focused text
+  view: CRSR UP / DOWN a line, CTRL + CRSR UP / DOWN a page (the C65 has no page keys, and its CRSR UP is CRSR
+  DOWN with RIGHT SHIFT, so SHIFT cannot make a page), HOME the first line, CLR (SHIFT HOME) the last. While a text
+  box or button has the focus, line and page keys go to the window's first text view (the chat view), else UP /
+  DOWN to its first list box, ESC closes the top window (alert, a server window
+  with a close box; on the connect window: hang up), F5 brings the bottom window to the top, F7 hangs up.
+  When a server window is shown, typed-ahead keys are dropped and the keyboard is ignored until every key is up.
+  Alerts are modal boxes with up to four wrapped lines and OK.
+- `tools/emu.py`: a rough desk check of the program's own logic (CPU from a 65CE02 reference model, $C65_REF_TOOLS, MAP,
+  planes, DAT, DMAgic FILL/COPY (bus cycles counted as on the F018B), raster IRQ, keyboard, 1351, UART with a fake
+  modem that dials 127.0.0.1 and keeps a phone book, the RAM expansion at $D0A0 / $400000 (EMU_REC=0: none))
+  writing screenshots, colour counts, frame and cycle counts and the cycles inside one routine (EMU_PROF); not
+  evidence about the machine.
+
+## Areas surveyed (local server, bob and sysop)
+
+Every window of these areas uses only labels, buttons, text boxes, list boxes, text views, check boxes, groups,
+drop-downs (12) and edit areas (13), with WIN_OPEN/GADGET/WIN_DONE, SET_TEXT, SET_VALUE, LIST_ROWS, APPEND,
+FOCUS, SET_FLAGS, ALERT, MENU and TOAST: News, Message Boards (forums, topics, New Topic with an edit area),
+Private Messages (list, text view, New... with an edit area), Voting (two lists, a text view; results as
+progress bars), Bank (ledger list, Gift / Loan dialogs, How to Earn text view), Who's Online, User Search, Help
+(About is an ALERT, Getting Around a text view, Page Admin a Yes / No box), Status (a new MENU each time),
+MegaNet > System Stats (text view) and My Account (text boxes, check boxes, three drop-downs, an edit area).
+Instant messages arrive as TOAST. Limits: a list keeps 64 rows (User Search can send 100), a drop-down 128, a
+text view about 158 wrapped lines (thousands with the RAM expansion), an edit area 32 lines; 63 gadgets and 8
+windows at once.
+
+## The virtual modem
+
+Generic, not MegaNet-specific: Hayes AT command set; dials
+`host[:port]` over TCP and forwards bytes. The user attaches it to the UART in the app (UI) and later from the
+`c65` tool. It uses the app's existing UART connection (sealed when Link Encryption is on).
+
+## Serial lines over the tunnel (core change, R6 build for the R5 board)
+
+RFC 2217 (Telnet COM Port Control) inside the tunnel stream, switched on per connection:
+- The app sends `IAC DO COM-PORT-OPTION` (FF FD 2C) at the start; the unit answers `IAC WILL COM-PORT-OPTION`
+  (FF FB 2C) and from then on the stream is RFC 2217 both ways (FF doubled in data). A client that never sends
+  it (nc, the console) gets the raw stream as today.
+- Roles: the unit is the RFC 2217 *client* (it has the application side: DTR, RTS, rate), the app is the *access
+  server* (it has the modem: DCD, RI, DSR, CTS). The unit sends SET-BAUDRATE / SET-DATASIZE / SET-PARITY /
+  SET-STOPSIZE when the C65 programs the UART, SET-CONTROL for DTR and RTS changes; the app sends
+  NOTIFY-MODEMSTATE for CD, RI, DSR, CTS.
+- Flow: RTS from the C65 stops the bridge before the next start bit; the receive FIFO fills and the TCP window
+  closes, so the modem side stalls without loss. CTS to the C65 = the app's CTS and room in the send FIFO.
+- Without the mode (or with the old core) the lines stay as today: no CD, no flow control.

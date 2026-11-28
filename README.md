@@ -1,0 +1,29 @@
+# C65 MegaNet client
+
+A client for the MegaNet BBS (https://github.com/xlar54/meganet) that runs on a Commodore 65, written in 4510
+assembly. It draws the BBS's windows in 640x200 bitplane graphics, with a 1351 mouse pointer and the keyboard,
+and talks to the server through the C65's serial port and a Hayes-compatible modem that dials TCP hosts.
+
+Work in progress: sign-on, the menu bar and the chat rooms work; the other text areas are being added. Pictures,
+sound, file downloads and games are not supported.
+
+## Build and run
+
+    make            # needs ACME; gives build/meganet.prg
+    make run        # starts it with the `c65` tool (any other way to load a PRG works too)
+
+The program runs without the ROM once started. `DESIGN.md` describes how it is built.
+
+## The modem
+
+The C65's UART runs at 19200 baud with RTS/CTS. Any modem that understands `ATZ` and `ATD host:port` and answers
+`OK` / `CONNECT` / `NO CARRIER` will do. The server field on the connect window takes `host`, `host:port`,
+`1.2.3.4:6400` or `[::1]:6400`.
+
+## Tools
+
+- `tools/probe.py`: a protocol probe that signs on to a MegaNet server and prints the frames.
+- `tools/emu.py`: a rough desk check of the program's own logic. It needs a 65CE02 reference model
+  (`$C65_REF_TOOLS`) and a C65 ROM image (`$C65_ROM`); neither is part of this repository.
+
+Written with genAI tools.

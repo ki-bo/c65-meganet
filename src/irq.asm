@@ -1,0 +1,634 @@
+; -----------------------------------------------------------------------------
+; Interrupts: the UART receiver (every received byte) and a raster interrupt once a
+; frame (frame counter, 1351 mouse and pointer sprite, keyboard scan).
+; The handler saves A, X, Y, Z; it relies on B = $00 and on its code and data lying
+; outside the plane window, so it works whichever plane the main program has mapped.
+; The frame part runs with interrupts enabled again, so the UART is served during it.
+; -----------------------------------------------------------------------------
+
+; key codes beyond ASCII
+K_DEL   = 8
+K_TAB   = 9
+K_RET   = 13
+K_ESC   = 27
+K_UP    = $80
+K_DOWN  = $81
+K_LEFT  = $82
+K_RIGHT = $83
+K_HOME  = $84
+K_CLR   = $85
+K_INS   = $86
+K_HELP  = $87
+K_BTAB  = $88
+K_PGUP  = $89                   ; CTRL + CRSR UP (the C65 has no page keys; CRSR UP is
+K_PGDN  = $8a                   ; CRSR DOWN with RIGHT SHIFT, so SHIFT cannot make a page)
+K_F1    = $90                   ; F1-F14 = $90-$9D
+
+RING_HI_STOP = $0e              ; RTS dropped with 3.5 KB in the ring
+RING_HI_GO   = $08              ; and raised again below 2 KB (main side)
+
+irq_entry
+        pha
+        phx
+        phy
+        phz
+        ldz #0
+        jsr uart_rx_irq
+        lda $d019               ; raster?
+        and #$01
+        beq irq_out
+        sta $d019
+        lda irq_busy            ; the frame part never runs twice at once
+        bne irq_out
+        inc irq_busy
+        cli                     ; the UART may interrupt the frame part
+        jsr frame_work
+        sei
+        dec irq_busy
+irq_out plz
+        ply
+        plx
+        pla
+nmi_entry
+        rti
+
+irq_busy !byte 0
+
+; ---- UART receiver ------------------------------------------------------------------
+; uart_rx_irq: move every received byte into the ring; drop RTS when it is nearly full.
+; Uses A, Y.
+uart_rx_irq
+        lda $d601
+        bit #$0c                ; framing or parity: no byte; read and discard
+        beq +
+        lda $d600
+        inc rx_errors
+        bra uart_rx_irq
++       bit #$02                ; overrun: a later byte was lost, the one held is good
+        beq +
+        inc rx_errors
+        ora #$01
++       lsr                     ; FULL -> C
+        bcc ur_rts
+        lda irq_rxh             ; ring full? (head + 1 = tail)
+        clc
+        adc #1
+        sta urx_t
+        lda irq_rxh+1
+        adc #0
+        cmp #>RXRING_END
+        bne +
+        lda #>RXRING
++       cmp rxt+1
+        bne ur_put
+        lda urx_t
+        cmp rxt
+        bne ur_put
+        lda $d600               ; full: the byte is lost
+        inc rx_dropped
+        bra uart_rx_irq
+ur_put  lda $d600
+        ldy #0
+        sta (irq_rxh),y
+        inw irq_rxh
+        lda irq_rxh+1
+        cmp #>RXRING_END
+        bne uart_rx_irq
+        lda #>RXRING
+        sta irq_rxh+1
+        bra uart_rx_irq
+ur_rts  lda irq_rxh+1           ; RTS off when the ring holds RING_HI_STOP pages or more
+        sec
+        sbc rxt+1
+        and #$0f
+        cmp #RING_HI_STOP
+        bcc +
+        lda #$02
+        trb $dd01
++       rts
+
+urx_t      !byte 0              ; the UART IRQ's own temporary (it nests in the frame work)
+rx_errors  !byte 0
+rx_dropped !byte 0
+
+; ---- frame work ------------------------------------------------------------------------
+
+frame_work
+        inw frames
+        jsr mouse_pots          ; first, while the port has been selected all frame
+        jsr kbd_scan
+        lda mouse_sel           ; select the mouse's port for the next measurement
+        sta $dc00
+        jsr dbg_mouse
+        jsr mouse_move
+        rts
+
+; ---- debug mouse mailbox ---------------------------------------------------------------
+; DBG+0/1 x (0-639), +2 y (0-199), +3 buttons (bit 0 left, bit 1 right), +4 go:
+; 1 = pointer to x/y and the buttons as given (held until the next go), 2 = pointer to x/y
+; and a left click (pressed 6 frames, then released), 3 = pointer to x/y and a double click
+; (two such clicks 8 frames apart). The IRQ clears go when taken.
+; +5 non-zero: the pointer's x,y shown at the right end of the menu bar.
+DBG = $0f00
+dbg_btn !byte 0
+dbg_clk !byte 0
+
+dbg_mouse
+        lda dbg_clk             ; a click running: buttons from the pattern
+        beq +
+        dec dbg_clk
+        ldx dbg_clk
+        lda dbg_pat,x
+        sta dbg_btn
++       lda DBG+4
+        bne +
+        lda dbg_btn             ; held buttons join the 1351's
+        tsb mouse_btn
+        rts
++       pha
+        lda #0
+        sta DBG+4
+        lda DBG                 ; x, at most 639
+        ldx DBG+1
+        cpx #>640
+        bcc ++
+        bne +
+        cmp #<640
+        bcc ++
++       lda #<639
+        ldx #>639
+++      sta mouse_x
+        stx mouse_x+1
+        lda DBG+2               ; y, at most 199
+        cmp #SCR_H
+        bcc +
+        lda #SCR_H-1
++       sta mouse_y
+        pla
+        ldx #7
+        cmp #2
+        beq +
+        ldx #21
+        cmp #3
+        beq +
+        lda DBG+3
+        and #3
+        sta dbg_btn
+        lda #0
+        sta dbg_clk
+        bra ++
++       lda #1
+        sta dbg_btn
+        stx dbg_clk
+++      lda dbg_btn
+        tsb mouse_btn
+        rts
+; left button by dbg_clk after the decrement (index 0 = released)
+dbg_pat !byte 0,1,1,1,1,1,1,0,0,0,0,0,0,0,0,1,1,1,1,1,1
+
+; ---- 1351 mouse ------------------------------------------------------------------------
+; Proportional mode: POTX / POTY ($D419 / $D41A) carry the position mod 64 in bits 6-1.
+; The port is selected through CIA-A PA6 (port 1) or PA7 (port 2); the buttons are
+; the joystick lines fire (left) and up (right). SID reads are made in SLOW.
+mouse_port !byte 1              ; 1 or 2 (the setting)
+mouse_sel  !byte $7f            ; CIA-A port A value that selects it: $7F port 1, $BF port 2
+mouse_x    !word 320            ; pointer position, 0-639
+mouse_y    !byte 100            ; 0-199
+mouse_btn  !byte 0              ; bit 0 left, bit 1 right
+mouse_old  !byte 0, 0           ; last POTX, POTY used
+mouse_new  !byte 0, 0
+
+mouse_pots
+        lda #$40                ; SLOW for the SID
+        trb $d031
+        nop
+        nop
+        lda $d419               ; one reading a frame (the port selected since the last one)
+        sta mouse_new
+        lda $d41a
+        sta mouse_new+1
+        lda #$40
+        tsb $d031
+        lda mouse_first         ; the first reading only sets the start values
+        bne +
+        inc mouse_first
+        lda mouse_new
+        sta mouse_old
+        lda mouse_new+1
+        sta mouse_old+1
++
+        rts
+mouse_first !byte 0
+
+; mdelta: X = 0 (x) or 1 (y). A = signed movement (in steps of two POT counts); the old
+; value is replaced only when it moved (so slow motion adds up). Uses A, Y.
+mdelta
+        lda mouse_new,x
+        sec
+        sbc mouse_old,x
+        and #$7f
+        cmp #$40
+        bcs md_neg
+        lsr                     ; 0-63: the noise bit dropped
+        beq md_none
+        bra md_take
+md_neg  ora #$c1                ; -64..-1, the noise bit set as the ROM's driver does
+        cmp #$ff
+        beq md_none
+        sec
+        ror
+md_take pha
+        lda mouse_new,x
+        sta mouse_old,x
+        pla
+        rts
+md_none lda #0
+        rts
+
+; mouse_move: apply the movement, clamp, place the pointer sprites. Uses A, X, Y.
+mouse_move
+        ldx #0
+        jsr mdelta              ; x: two pixels per step
+        sta irq_t0
+        lda #0
+        bit irq_t0
+        bpl +
+        lda #$ff
++       sta irq_t1              ; irq_t1:irq_t0 = signed step
+        asl irq_t0
+        rol irq_t1
+        clc
+        lda mouse_x
+        adc irq_t0
+        sta mouse_x
+        lda mouse_x+1
+        adc irq_t1
+        sta mouse_x+1
+        bpl +                   ; below 0: 0
+        lda #0
+        sta mouse_x
+        sta mouse_x+1
++       lda mouse_x             ; above 638: 638
+        cmp #<638
+        lda mouse_x+1
+        sbc #>638
+        bcc +
+        lda #<638
+        sta mouse_x
+        lda #>638
+        sta mouse_x+1
++       ldx #1
+        jsr mdelta              ; y: the POT value grows upwards
+        sta irq_t0
+        bit irq_t0
+        bmi mm_down
+        lda mouse_y             ; up: y - step, not below 0
+        sec
+        sbc irq_t0
+        bcs mm_y
+        lda #0
+        bra mm_y
+mm_down lda irq_t0              ; down: y + |step|, not past the last row
+        neg
+        clc
+        adc mouse_y
+        bcs +
+        cmp #SCR_H
+        bcc mm_y
++       lda #SCR_H-1
+mm_y    sta mouse_y
+        ; sprites: X = 24 + x / 2 (320 grid), Y = 50 + y
+        lda mouse_x+1
+        sta irq_t1
+        lda mouse_x
+        lsr irq_t1
+        ror
+        clc
+        adc #24
+        sta $d000
+        sta $d002
+        lda irq_t1
+        adc #0
+        beq +
+        lda #$03
++       sta $d010
+        lda mouse_y
+        clc
+        adc #50
+        sta $d001
+        sta $d003
+        rts
+
+; ---- keyboard ----------------------------------------------------------------------------
+; Scans the C65 matrix: columns 0-7 through CIA-A port A, column 8 through port E bit 1,
+; rows through CIA-A port B; CAPS LOCK on port E bit 0. Joystick port 1 lines (rows) are
+; masked out. New key presses (and auto-repeat of the last one) go into the key buffer.
+kmat    !fill 9, 0              ; 1 = pressed
+kprev   !fill 9, 0
+kb_last !byte $ff               ; key number held for repeat, $FF none
+kb_rep  !byte 0
+kb_mods !byte 0                 ; bit 0 shift, bit 1 ctrl, bit 2 C=, bit 3 alt, bit 4 caps lock
+kbuf    !fill 16, 0
+kb_cand !byte $ff               ; a new key seen in one scan, waiting for the second
+kb_hold !byte 0                 ; 1: keys ignored until all are released (key_hold)
+kb_head !byte 0                 ; IRQ side
+kb_tail !byte 0                 ; main side
+joy1    !byte 0                 ; 1 = active: bit 0 up, 1 down, 2 left, 3 right, 4 fire
+joy2    !byte 0
+
+KB_DELAY = 25                   ; frames before repeat
+KB_RATE  = 3                    ; frames between repeats
+
+kbd_scan
+        lda #$ff                ; all columns high: rows show joystick port 1 only
+        sta $dc02
+        sta $dc00
+        lda #0
+        sta $dc03
+        jsr kb_settle
+        lda $dc01
+        eor #$ff
+        and #$1f
+        sta joy1
+        lda #0                  ; port A as inputs: joystick port 2
+        sta $dc02
+        jsr kb_settle
+        lda $dc00
+        eor #$ff
+        and #$1f
+        sta joy2
+        lda #$ff
+        sta $dc02
+        ldx mouse_port          ; mouse buttons: fire = left, up = right
+        lda joy1
+        cpx #1
+        beq +
+        lda joy2
++       tay
+        and #$10
+        lsr
+        lsr
+        lsr
+        lsr
+        sta irq_t0
+        tya
+        and #$01
+        asl
+        ora irq_t0
+        sta mouse_btn
+        lda #$fe                ; columns 0-7
+        ldx #0
+-       sta $dc00
+        pha
+        jsr kb_settle
+        lda $dc01
+        eor #$ff
+        sta irq_t0
+        lda joy1
+        eor #$ff
+        and irq_t0
+        sta kmat,x
+        pla
+        sec
+        rol
+        inx
+        cpx #8
+        bne -
+        lda #$ff
+        sta $dc00
+        lda #$02                ; column 8: port E bit 1 low
+        tsb $d608
+        trb $d607
+        jsr kb_settle
+        lda $dc01
+        eor #$ff
+        sta irq_t0
+        lda joy1
+        eor #$ff
+        and irq_t0
+        sta kmat+8
+        lda #$02
+        tsb $d607
+        jsr kb_settle           ; port 1 again: changed during the scan -> scan not used
+        lda $dc01
+        eor #$ff
+        and #$1f
+        cmp joy1
+        beq +
+        rts
++       ; modifiers
+        lda #0
+        sta irq_t0
+        lda kmat+1              ; left shift C1/R7
+        and #$80
+        bne +
+        lda kmat+6              ; right shift C6/R4
+        and #$10
+        beq ++
++       lda #$01
+        tsb irq_t0
+++      lda kmat+7              ; CTRL C7/R2
+        and #$04
+        beq +
+        lda #$02
+        tsb irq_t0
++       lda kmat+7              ; C= C7/R5
+        and #$20
+        beq +
+        lda #$04
+        tsb irq_t0
++       lda kmat+8              ; ALT C8/R2
+        and #$04
+        beq +
+        lda #$08
+        tsb irq_t0
++       lda $d607               ; CAPS LOCK: bit 0 low while locked
+        and #$01
+        bne +
+        lda #$10
+        tsb irq_t0
++       lda irq_t0
+        sta kb_mods
+        lda kb_hold             ; after a window opened: nothing until every key is up
+        beq kb_scan_new
+        ldx #8
+-       lda kmat,x
+        and kb_nomod,x
+        bne +
+        dex
+        bpl -
+        lda #0                  ; all up: keys count again from the next frame
+        sta kb_hold
++       lda #$ff
+        sta kb_last
+        jmp kb_copy
+kb_scan_new
+        ; a new key?
+        ldx #0
+kb_find lda kprev,x
+        eor #$ff
+        and kmat,x
+        and kb_nomod,x
+        bne kb_new
+        inx
+        cpx #9
+        bne kb_find
+        ; none new: repeat the held key
+        lda #$ff
+        sta kb_cand
+        ldx kb_last
+        bmi kb_copy
+        txa
+        lsr
+        lsr
+        lsr
+        tay                     ; column
+        txa
+        and #7
+        tax
+        lda kbit,x
+        and kmat,y
+        bne +
+        lda #$ff                ; released
+        sta kb_last
+        bra kb_copy
++       dec kb_rep
+        bne kb_copy
+        lda #KB_RATE
+        sta kb_rep
+        lda kb_last
+        jsr kb_emit
+        bra kb_copy
+kb_new  ldy #$ff                ; the lowest new bit: row
+-       iny
+        lsr
+        bcc -
+        stx irq_t0              ; key number = column * 8 + row
+        tya
+        sta irq_t1
+        lda irq_t0
+        asl
+        asl
+        asl
+        ora irq_t1
+        cmp kb_cand             ; a new key counts when two scans in a row see it
+        beq +
+        sta kb_cand
+        rts                     ; (kprev unchanged: still new at the next scan)
++       ldx #$ff
+        stx kb_cand
+        sta kb_last
+        lda #KB_DELAY
+        sta kb_rep
+        lda kb_last
+        jsr kb_emit
+kb_copy ldx #8
+-       lda kmat,x
+        sta kprev,x
+        dex
+        bpl -
+        rts
+
+kb_settle
+        ldy #6
+-       dey
+        bne -
+        rts
+
+; kb_emit: A = key number -> its code (shift table with shift, letters upper case with
+; CAPS LOCK) into the key buffer. Uses A, X, Y.
+kb_emit
+        tax
+        lda kb_mods
+        and #$01
+        beq +
+        lda kb_shift,x
+        bra ++
++       lda kb_norm,x
+++      beq kb_eout
+        tay
+        lda kb_mods             ; CTRL with a vertical cursor key: a page
+        and #$02
+        beq +
+        cpy #K_UP
+        bne ++
+        ldy #K_PGUP
+++      cpy #K_DOWN
+        bne +
+        ldy #K_PGDN
++       lda kb_mods
+        and #$10
+        beq +
+        cpy #'a'
+        bcc +
+        cpy #'z'+1
+        bcs +
+        tya
+        sec
+        sbc #$20
+        tay
++       ldx kb_head
+        tya
+        sta kbuf,x
+        inx
+        txa
+        and #$0f
+        cmp kb_tail
+        beq kb_eout             ; buffer full: dropped
+        sta kb_head
+kb_eout rts
+
+kbit    !byte $01, $02, $04, $08, $10, $20, $40, $80
+; keys that count as key presses (modifiers left out): per column, rows
+kb_nomod
+        !byte $ff, $7f, $ff, $ff, $ff, $ff, $ef, $db, $fb
+
+; key number (column * 8 + row) -> code, unshifted and shifted
+kb_norm
+        !byte K_DEL, K_RET, K_RIGHT, K_F1+6, K_F1, K_F1+2, K_F1+4, K_DOWN   ; C0
+        !byte '3', 'w', 'a', '4', 'z', 's', 'e', 0                          ; C1
+        !byte '5', 'r', 'd', '6', 'c', 'f', 't', 'x'                        ; C2
+        !byte '7', 'y', 'g', '8', 'b', 'h', 'u', 'v'                        ; C3
+        !byte '9', 'i', 'j', '0', 'm', 'k', 'o', 'n'                        ; C4
+        !byte '+', 'p', 'l', '-', '.', ':', '@', ','                        ; C5
+        !byte $5c, '*', ';', K_HOME, 0, '=', '^', '/'                       ; C6 (pound = backslash)
+        !byte '1', '_', 0, '2', ' ', 0, 'q', K_ESC                          ; C7 (RUN/STOP = ESC)
+        !byte 0, K_TAB, 0, K_HELP, K_F1+8, K_F1+10, K_F1+12, K_ESC          ; C8
+kb_shift
+        !byte K_INS, K_RET, K_LEFT, K_F1+7, K_F1+1, K_F1+3, K_F1+5, K_UP    ; C0
+        !byte '#', 'W', 'A', '$', 'Z', 'S', 'E', 0                          ; C1
+        !byte '%', 'R', 'D', '&', 'C', 'F', 'T', 'X'                        ; C2
+        !byte $27, 'Y', 'G', '(', 'B', 'H', 'U', 'V'                        ; C3
+        !byte ')', 'I', 'J', '0', 'M', 'K', 'O', 'N'                        ; C4
+        !byte '{', 'P', 'L', '}', '>', '[', '@', '<'                        ; C5
+        !byte '|', '`', ']', K_CLR, 0, '=', '~', '?'                        ; C6
+        !byte '!', '_', 0, '"', ' ', 0, 'Q', K_ESC                          ; C7
+        !byte 0, K_BTAB, 0, K_HELP, K_F1+9, K_F1+11, K_F1+13, K_ESC         ; C8
+
+; key_get: next key code in A, or C = 0 if none. Uses A, X.
+; key_hold: drop the keys in the buffer and ignore the keyboard until every key is up, so a
+; key that opened a window (or its repeat) does not reach the new window. Uses A.
+key_hold
+        sei
+        lda kb_head
+        sta kb_tail
+        lda #1
+        sta kb_hold
+        cli
+        rts
+
+key_get
+        ldx kb_tail
+        cpx kb_head
+        beq +
+        lda kbuf,x
+        pha
+        inx
+        txa
+        and #$0f
+        sta kb_tail
+        pla
+        sec
+        rts
++       clc
+        rts
