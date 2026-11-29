@@ -4,8 +4,9 @@ A client for the MegaNet BBS (https://github.com/xlar54/meganet) that runs on a 
 assembly. It draws the BBS's windows in 640x200 bitplane graphics, with a 1351 mouse pointer and the keyboard,
 and talks to the server through the C65's serial port and a Hayes-compatible modem that dials TCP hosts.
 
-Work in progress: sign-on, the menu bar and the chat rooms work; the other text areas are being added. Pictures,
-sound, file downloads and games are not supported.
+Work in progress: sign-on, the menu bar, the chat rooms and the other text areas work, including the Internet
+area's text web browser; links in chat and on web pages can be clicked. It speaks the protocol of the MegaNet 2.6
+client. Pictures, sound, file downloads and games are not supported.
 
 ## Build and run
 

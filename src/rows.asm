@@ -153,7 +153,7 @@ rows_redraw
 +       jmp g_redraw            ; too much changed: draw whole
 
 ; view_append: append the length-prefixed text at sptr to text view gi, wrapped. A view
-; that showed its last line follows; one scrolled up keeps its lines in place. Marks it
+; that showed its last line follows (unless GF_TOP); one scrolled up keeps its lines in place. Marks it
 ; for a redraw (2: the cheap one may do). Uses everything but gi.
 view_append
         ldx gi                  ; gadget's store
@@ -169,6 +169,13 @@ view_append
         lda #0                  ; A = 1 if scr >= max (carry from the compare)
         rol
         sta va_fol              ; va_fol = 1: was showing the last line
+        ldx gi                  ; GF_TOP: a page read from the top never follows
+        lda g_fl,x
+        and #GF_TOP
+        beq +
+        lda #1
+        trb va_fol
++
         clc                     ; the top as an absolute line
         lda rv_lo
         adc rv_scr
@@ -407,7 +414,16 @@ row_draw
         sta rw+1
         lda bgc
         jsr r_fill
-        lda LBUF                ; the text's width: 8 * length
+        lda #<(LBUF+1)          ; sptr = LBUF text (after the length byte)
+        sta sptr
+        lda #>(LBUF+1)
+        sta sptr+1
+        lda LBUF                ; tlen = its length
+        sta tlen
+        lda #0                  ; no text flags
+        sta tflags
+        jsr mk_conv             ; the server's marks out: tlen = the cells
+        lda tlen                ; the text's width: 8 * cells
         jsr dt_x8
         clc                     ; right strip from tx + 8 * length to the band's end
         lda tx
@@ -428,16 +444,7 @@ row_draw
         beq +                   ; nothing left
         lda bgc
         jsr r_fill
-+
-        lda #<(LBUF+1)          ; sptr = LBUF text (after the length byte)
-        sta sptr
-        lda #>(LBUF+1)
-        sta sptr+1
-        lda LBUF                ; tlen = its length
-        sta tlen
-        lda #0                  ; no text flags
-        sta tflags
-        jsr draw_text           ; draw it: its background is part of the line
++       jsr draw_text           ; draw it: its background is part of the line
         lda #3                  ; both planes again
         sta fplanes
         rts                     ; return
@@ -815,6 +822,8 @@ rc_row  ldx gi                  ; a row (lists only): row = top + (y - inner y -
         lda g_kind,x
         cmp #K_EDIT             ; an edit area?
         lbeq edit_click
+        cmp #K_TEXTVIEW         ; a text view: a link?
+        beq view_click
         cmp #K_LISTBOX          ; list box?
         beq +
         rts                     ; other kinds: nothing
@@ -837,6 +846,111 @@ rc_row  ldx gi                  ; a row (lists only): row = top + (y - inner y -
         bcc ++
 +       rts
 ++      jmp list_row_click      ; select it
+
+; view_click: a press on text view gi's text (R = the inner rectangle, rv_ current). On a link's
+; cell it sends SELECT with line * 128 + cell, as the server counts them: the line from the first
+; of the last 128 lines (the server keeps the view's lines as sent; our lines are the same while
+; it wraps them, as it does where it puts links), the cell without the marks. Elsewhere nothing.
+; Uses everything.
+view_click
+        lda mouse_y             ; screen row = (y - inner top - 2) / 8
+        sec
+        sbc ry
+        sec
+        sbc #2
+        lbcc vk_out
+        lsr
+        lsr
+        lsr
+        jsr row_has             ; a line there? rv_r = its row
+        lbcc vk_out
+        sec                     ; cell = (x - inner left - 2) / 8
+        lda mouse_x
+        sbc rx
+        sta u0
+        lda mouse_x+1
+        sbc rx+1
+        sta u1
+        sec
+        lda u0
+        sbc #2
+        sta u0
+        lda u1
+        sbc #0
+        lbcc vk_out              ; left of the text
+        lsr
+        ror u0
+        lsr
+        ror u0
+        lsr
+        ror u0
+        tax                     ; (flags from the high part)
+        lbne vk_out             ; far right: no cell
+        jsr rv_row              ; the line into LBUF
+        ldx #0                  ; X = characters read, Y = cells, u2 = inside a link
+        ldy #0
+        stx u2
+vk_lp   cpx LBUF                ; past the end: no link
+        beq vk_out
+        inx
+        lda LBUF,x
+        jsr mk_is
+        bcc vk_chr
+        cmp #$02                ; link on
+        bne +
+        sta u2
++       cmp #$82                ; link off
+        bne vk_lp
+        lda #0
+        sta u2
+        bra vk_lp
+vk_chr  cpy u0                  ; the cell pressed?
+        beq +
+        iny
+        bra vk_lp
++       lda u2                  ; not a link's: nothing
+        beq vk_out
+        clc                     ; u4:u3 = the newest line + 1 - 128 (absolute), at least 0
+        lda rv_lo
+        adc rv_cnt
+        sta u3
+        lda rv_lo+1
+        adc rv_cnt+1
+        sta u4
+        sec
+        lda u3
+        sbc #128
+        sta u3
+        lda u4
+        sbc #0
+        sta u4
+        bcs +
+        lda #0
+        sta u3
+        sta u4
++       clc                     ; the line's index = its absolute number - u4:u3
+        lda rv_lo
+        adc rv_r
+        sta u5
+        lda rv_lo+1
+        adc rv_r+1
+        sta u6
+        sec
+        lda u5
+        sbc u3
+        sta u5
+        lda u6
+        sbc u4
+        bcc vk_out              ; older than the last 128 lines: the server cannot tell
+        lda u5                  ; value = index * 128 + cell
+        lsr
+        sta u1
+        lda #0
+        ror
+        ora u0
+        sta u0
+        jmp net_select_u        ; SELECT
+vk_out  rts
 
 sb_g    !byte $ff               ; scroll bar held: gadget
 sb_mode !byte 0                 ; 0 none, 1 up arrow, 2 down arrow, 3 thumb

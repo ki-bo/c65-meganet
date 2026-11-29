@@ -601,12 +601,14 @@ on_online
         ldx #>s_st_online
         jmp status_ax
 
-; on_offline: A/X = the reason. Signed on, or a server window open before sign-on (the
+; on_offline: A/X = the reason. The pointer white again. Signed on, or a server window open before sign-on (the
 ; sign-up wizard): the server's windows go, the bar goes, the connect window comes back. The
 ; reason on its status line.
 on_offline
         sta of_msg              ; keep the reason
         stx of_msg+1
+        lda #C_WHITE            ; the pointer not busy (POINTER) any more
+        sta $d027
         lda signed              ; signed on: all server windows go
         bne of_all
         ldx #WMAX-1             ; not signed on: any window but the connect window?

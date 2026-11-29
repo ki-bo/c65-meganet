@@ -29,8 +29,12 @@ server-src/meganet/protocol.py, read as documentation).
 - Connection: the program talks Hayes to the modem: `ATZ`, `ATD127.0.0.1:6400` (host and port configurable on
   the connect screen), waits for `CONNECT`, then speaks the MegaNet protocol (frames: u16 LE length incl. type,
   u8 type, payload; strings u8 length + bytes; the sender cuts every string it sends to 124 characters, so a frame
-  (at most 254 bytes) always fits its 256-byte buffer; edit area texts are streamed, not buffered). HELLO with protocol 1, its own build number, caps 0, name
-  "C65 MegaNet". Hang up: `+++` (guard times) and `ATH`, or DTR low.
+  (at most 254 bytes) always fits its 256-byte buffer; edit area texts are streamed, not buffered). HELLO with protocol 1, build 8, caps 0, name
+  "C65 MegaNet". Build 8 is the build number of the MegaNet client release (2.6) whose protocol this client
+  follows: the server decides by it what it sends (status dots, link, bold and button marks, POINTER, SKIN, FONT,
+  DESK_CLOCK, text view lines up to 79 characters, text views that stay at their top, buttons that close their
+  window at once), so a lower number gets the older forms (no marks, headings in capitals), a higher one must
+  not be sent before the client follows that release too. Hang up: `+++` (guard times) and `ATH`, or DTR low.
 
 ## Program as built (start-up, drawing, input, dialling, phone book, protocol, chat and the other areas)
 
@@ -54,11 +58,11 @@ server-src/meganet/protocol.py, read as documentation).
   `font.asm`), LBUF $0C00, the rows gadgets' drawn state $0C80-$0DF9 and $0F06-$0FC2 (per gadget: top row high
   byte, drawn top, rows, selection, thumb, changed rows), pointer sprites $0E00 (pointers $0FF8, matrix $0800),
   debug mailbox $0F00-$0F05 (cleared at the start), receive ring $1000-$1FFF, program $2001-$7FFF (it ends at
-  $7CD9: 807 bytes free; the start of it is the start-up overlay, below), the mouse step table $0080-$00FF
+  $7EDA: 294 bytes free; the start of it is the start-up overlay, below), the mouse step table $0080-$00FF
   (built at the start), menu labels $0400, window tables $C000 (with the windows waiting to be drawn $C060
   and the occlusion pieces $C068; the next list at $0E80), window titles $C100, gadget tables $C300 (63 bytes
   each, every $40), menu tables $C700 (40 bytes each), frame buffer $C800 (2 KB), gadget texts $E000
-  (63 x 128). The build checks that no table runs into the next (main.asm). Bank 1: eleven 4 KB row stores, eight at $10000-$17FFF and
+  (63 x 128), the text marks' buffer MK_C $FF80-$FFCF (`mk_conv`). The build checks that no table runs into the next (main.asm). Bank 1: eleven 4 KB row stores, eight at $10000-$17FFF and
   three at $1C000-$1EFFF (above plane 1, below the colour RAM): a list box 64 rows of 63 characters (128 with a second store: rows 64-127 lie in the store below its own, found by
   `st_row_ptr` / `st_mapx`; a LIST_ROWS with a total above 64 takes that store if it is free, `st_second`; freeing the
   list frees both), a drop-down
@@ -106,6 +110,17 @@ server-src/meganet/protocol.py, read as documentation).
   no string). Cost of a 26-character list row: about 29 000 cycles (78 000 before); a 36-character label
   line about 12 000 (35 000 before), all pixels equal to the old drawing except where a clip cut through a
   character cell (the old code was wrong there).
+- Text marks (`mk_conv`, `gfx.asm`): server text (labels, list rows, text view lines) may carry marks that
+  take no room: 3 / 4 a link on / off, 5 / 6 bold on / off, 7 or 16 / 8 a button on / off (the browser's form
+  and picture buttons). `draw_text` first copies a text that holds any of them into MK_C (80 cells at most) without
+  the marks and with each cell's style in `mk_a` (bit 0 bold, bit 1 link, bit 2 button; tflags bit 2 says so);
+  `dt_build` draws a bold cell thickened, a link's cell with its bottom row set (underlined: the text areas are
+  black on white in plane 0 only, so no blue) and a button's cell inverted. Callers that measure a text first
+  (`row_draw`'s strip right of the text, `gd_text`'s centring) call `mk_conv` themselves; a second call on MK_C
+  keeps it. Codes 1 and 2 are the status dots, ordinary glyphs (a filled dot Available, a ring Away); the GUI's
+  own symbols therefore use codes 24-30 (check, close, arrows, radio dot). Wrapping counts the marks as
+  characters, as the server expects (it wraps its marked lines three characters short, so a client never wraps
+  them again).
 - Windows: frame and title bar as the protocol counts them (client area at x+4, y+14); z-order list, redraw of a
   rectangle = desktop and every window back to front clipped to it, each only where nothing drawn after it
   covers it (occlusion: its rectangle minus the windows above, the toast and the bar, at most 4 pieces per
@@ -127,13 +142,31 @@ server-src/meganet/protocol.py, read as documentation).
   onto a new line below), RETURN splits a line, DEL at a line's start joins it to the line above if it fits,
   arrows and HOME move the caret, a click places it. Before a CLICK the client sends a TEXT for every edit area of
   the window (after the VALUEs), trailing empty lines left out.
+- Links in text views: a press on a text view's text (`view_click`, `rows.asm`) finds the cell under the pointer
+  (marks take no room) and, if it lies inside a link, sends SELECT for the view with line * 128 + cell. The line
+  is counted as the server counts it: from the first of the last 128 lines since the view was emptied (line
+  numbers in the ring start at 0 at SET_TEXT, so line L of n is L - max(0, n - 128); a line older than that sends
+  nothing). This needs the client's lines to be the server's, which holds where links occur: the server wraps
+  those lines itself (chat, instant messages, posts, news, the browser's pages). The server opens the Web
+  Browser at the link (chat, messages) or follows it (the browser's own page; a picture button gives an alert
+  that this client cannot show pictures).
+- Gadget flag bits by kind: on a text view bit 4 is TOP (`GF_TOP`: appended lines never scroll it, a page read
+  from its top), on a label the same bit centres; on a button bit 6 is CLOSES (`GF_CLOSES`: after its CLICK the
+  window closes on the client at once, the server's later WIN_CLOSE finds nothing), on a label the same bit is
+  bold (only labels are drawn bold). SET_VALUE on a text view with a line past its end (a chat room opens with
+  65535) shows the last page and follows from there.
+- POINTER (u8 busy): the pointer's fill turns grey while the server works (a web page loading) and white again
+  after; clicks and keys still work. A lost line turns it white too.
 - TOAST: a box at the bottom right for the given seconds, over everything (text cut to 60 characters). A press on
   it takes it down and, if its slot is not $FF, sends NOTIFY_CLICK for the slot (an instant message's toast opens
   the conversation). BROADCAST (seconds, text) is shown the same way, with no slot. NOTIFY puts an icon of the
   menu bar's right part (x = 456, 12 pixels a slot, slots 0-7, left of the debug position text): page "!", mail
   "M", person "U", messages "I", news "N", status a dot (navy available, grey away, black offline), any other
   "?"; a press on it sends NOTIFY_CLICK for its slot; the icons are cleared at sign-on. The hint text is not
-  shown. DESK_ICON / DESK_LINE / DESK_BADGE, TICKER and the picture, sound and file messages are skipped.
+  shown. DESK_ICON / DESK_LINE / DESK_BADGE, TICKER, DESK_CLOCK, SKIN, FONT and the picture, sound and file
+  messages are skipped. FONT is left out on purpose: the server sends the user's font at every sign-on, the
+  default being the MEGA65 client's CGA font, so taking it would replace the C65's own ROM font on every
+  connection (My Account still offers the Font drop-down; it has no effect here).
 - List boxes, text views, edit areas (`rows.asm`): rows of 8 pixels from 3 pixels in, a scroll bar 11 wide: an
   arrow box at each end (held down: repeats after 25 frames every 3), the track (a press above or below the thumb:
   a page), the thumb (dragged: the top row follows the pointer). The text view word-wraps at (w - 17) / 8 columns
@@ -194,7 +227,7 @@ server-src/meganet/protocol.py, read as documentation).
   1.4 s silence, `+++`, 1.4 s, `ATH`, OK. While dialling, ESC sends CR (stops the modem) and returns to idle.
 - Protocol: the deframer runs in the main loop on bytes from the ring; frames of the handled types (HELLO,
   LOGIN_RESULT, WIN_OPEN/GADGET/WIN_DONE/WIN_CLOSE, SET_TEXT, SET_VALUE, LIST_ROWS, APPEND, FOCUS, SET_FLAGS,
-  ALERT, MENU, PONG, TOAST, NOTIFY, BROADCAST) are collected (2 KB at most) and dispatched, all others skipped by length. After CONNECT the
+  ALERT, MENU, PONG, TOAST, NOTIFY, BROADCAST, POINTER) are collected (2 KB at most) and dispatched, all others skipped by length. After CONNECT the
   client sends HELLO, then LOGIN with the connect window's name and password; on success the connect window is
   hidden and the menu bar appears; a refusal stays on the status line with the line still open (Connect signs on
   again). New User dials the same way, then sends LOGIN with flags bit 0 and an empty name and password: the
@@ -202,13 +235,17 @@ server-src/meganet/protocol.py, read as documentation).
   drop-downs, an edit area, a text view, a check box, Back / Next / Cancel / OK). Cancel or its close box (ESC)
   gives LOGIN_RESULT 0 "Sign-up cancelled." with the connection kept; OK gives LOGIN_RESULT 1 and the usual
   sign-on. A window is shown at WIN_DONE (drawn at the next quiet moment, see Windows). Clicks send the window's text boxes as VALUE,
-  then CLICK; list rows SELECT (bit 15 for a double click within half a second); a close box WIN_CLOSED (the
+  then CLICK; list rows SELECT (bit 15 for a double click within half a second); a link in a text view SELECT
+  (line * 128 + cell, see Links); a close box WIN_CLOSED (the
   window closes at once); menu items MENU_PICK; PING after 30 s without data. NO CARRIER in the data or a hang-up
   ends the session: the server's windows go (also before sign-on, the wizard's), the connect window returns
   with the reason.
 - Menu bar: the client's "MegaNet" title with "My Account..." (MENU_PICK $22) and "Hang up", then the server's
-  MENU entries. File Library, Games, Art Gallery, SID Music and Internet ($13-$16, $19) are not sent: an alert
-  says this client cannot show them. Keys: F1 opens (or
+  MENU entries. File Library, Games, Art Gallery and SID Music ($13-$16) are not sent: an alert says this client
+  cannot show them. Internet ($19) is sent: its Web Browser and News Feeds are text views, lists and forms (the
+  browser's pictures are refused by the server with an alert). Without the RAM expansion a text view keeps about
+  3.3 KB of text, less than a long page (the browser sends up to 120 lines a page): the page's first lines go
+  while the rest arrives, so its top cannot be scrolled back to; with the expansion the whole page stays. Keys: F1 opens (or
   closes) the bar, LEFT / RIGHT change title, UP / DOWN item, RETURN picks, ESC closes.
   Mouse: a press on a title opens it; while a menu is open the item under the pointer is highlighted (only the
   old and new rows are redrawn), moving onto another title switches to it, and off the menu the highlight goes.
@@ -245,6 +282,13 @@ MegaNet > System Stats (text view) and My Account (text boxes, check boxes, thre
 Instant messages arrive as TOAST. Limits: a list keeps 64 rows, or 128 when the store below its own is free (see Memory; User Search can send 100), a drop-down 128, a
 text view about 158 wrapped lines (thousands with the RAM expansion), an edit area 32 lines; 63 gadgets and 8
 windows at once.
+
+The 2.6 server (build 8) adds, in the same gadgets: a chat room with its last 20 messages on entry (followed by
+SET_VALUE 65535), names in bold, web addresses as links, "+mod *mute" and a status dot per name in the Here list,
+Blank lines and Times (UTC) check boxes, Rooms... under the list; Status > Away Message... (a text box); the
+Internet window (Web Browser: address box, Go, Back, a page text view with TOP, a Links list, Prev / Next Page,
+Hide Links for a full-width view of 74 columns; News Feeds); descriptions under area lists with TOP. My Account
+gains Look and Font drop-downs, which do nothing here.
 
 ## The virtual modem
 

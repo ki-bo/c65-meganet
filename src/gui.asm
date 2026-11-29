@@ -30,7 +30,9 @@ K_EDIT     = 13
 GF_DEFAULT  = $01
 GF_DISABLED = $02
 GF_CENTRE   = $10
-GF_BOLD     = $40
+GF_BOLD     = $40                ; (labels; on a button the same bit is GF_CLOSES)
+GF_CLOSES   = $40
+GF_TOP      = $10                ; (text views; on a label the same bit is GF_CENTRE)
 ;  gadget flags (GF_*) and window flags (WF_*)
 GF_LONG     = $80
 WF_CLOSE    = $01
@@ -1006,11 +1008,16 @@ gd_text_c
 gd_text lda #0                  ; A = 0: left aligned
 +       sta u3                  ; u3 = centre flag
         ldx gi
+        lda g_kind,x            ; bold: labels only (on a button the bit is GF_CLOSES)
+        cmp #K_LABEL
+        bne +
         lda g_fl,x
         and #GF_BOLD            ; bold flag
         beq +
         lda #1
-+       sta tflags
+        !byte $2c               ; (BIT abs: skips the LDA #0)
++       lda #0
+        sta tflags
         lda g_fl,x              ; centre flag from the gadget
         and #GF_CENTRE
         ora u3
@@ -1023,6 +1030,7 @@ gd_text lda #0                  ; A = 0: left aligned
         lda (sptr),y
         sta tlen                ; character count
         inw sptr                ; skip the length byte
+        jsr mk_conv             ; the server's marks out: tlen = the cells
         lda rh                  ; y = ry + (rh - 8) / 2
         sec
         sbc #8

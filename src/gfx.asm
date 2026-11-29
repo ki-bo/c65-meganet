@@ -768,11 +768,100 @@ dtf0    !byte 0                 ; first full byte column
 dtcn    !byte 0                 ; full byte columns (the DMA's width)
 dtm     !byte 0                 ; the mask dt_edge merges under
 
+; ---- the server's text marks ----------------------------------------------------------------
+; Server text (labels, list rows, text view lines) may carry marks that take no room: 3 / 4 a
+; link on / off (underlined), 5 / 6 bold on / off, 7 or 16 / 8 a button on / off (inverted). Codes
+; 1 and 2 are the status dots, ordinary glyphs. mk_conv takes the marks out into MK_C and keeps
+; each cell's style in mk_a (bit 0 bold, bit 1 link, bit 2 button); tflags bit 2 says so.
+MK_C    = $ff80                 ; the text without its marks (MK_MAX cells, up to $FFCF)
+MK_MAX  = 80
+mk_a    !fill MK_MAX, 0         ; the style of each cell of MK_C
+mk_st   !byte 0                 ; the style while converting
+; what each mark (3-8; 16 counts as 7) does to the style: bit 7 clear = set these bits, set =
+; clear them
+mk_tab  !byte $02, $82, $01, $81, $04, $84
+
+; mk_is: A = a character -> C = 1 and A = its mk_tab entry (N = its bit 7) if it is a mark, else
+; C = 0 and A kept. Keeps X, Y. Uses t0.
+mk_is
+        sta t0
+        cmp #$10                ; the second button mark acts as the first
+        bne +
+        lda #7
++       sec                     ; marks are 3-8
+        sbc #3
+        cmp #6
+        bcs +
+        phx                     ; a mark: its entry
+        tax
+        lda mk_tab,x
+        plx
+        ora #0                  ; (N from the entry again: PLX set it from X)
+        sec
+        rts
++       lda t0                  ; no mark: the character again
+        clc
+        rts
+
+; mk_conv: the tlen characters at sptr for draw_text. With marks among them: the text without
+; them goes to MK_C (at most MK_MAX cells), each cell's style to mk_a, sptr / tlen point there and
+; tflags bit 2 is set. Without marks tflags bit 2 is cleared, unless sptr is MK_C already (then
+; it was converted before). Uses A, X, Y, t0.
+mk_conv
+        lda sptr                ; already converted: keep it
+        cmp #<MK_C
+        bne +
+        lda sptr+1
+        cmp #>MK_C
+        beq tm_out
++       rmb2 tflags             ; no styles unless marks turn up
+        ldy tlen                ; any mark? (from the last character down)
+        beq tm_out
+-       dey
+        lda (sptr),y
+        jsr mk_is
+        bcs tm_go               ; yes: convert
+        tya
+        bne -
+tm_out  rts
+tm_go   ldx #0                  ; X = cells written, Y = characters read
+        ldy #0
+        stx mk_st               ; plain at the start
+tm_lp   cpy tlen                ; all read?
+        beq tm_end
+        lda (sptr),y
+        iny
+        jsr mk_is
+        bcc tm_chr              ; a character
+        bmi +                   ; a mark: set or clear its style bits
+        tsb mk_st
+        bra tm_lp
++       and #$7f
+        trb mk_st
+        bra tm_lp
+tm_chr  cpx #MK_MAX             ; full: the rest is beyond the screen
+        bcs tm_lp
+        sta MK_C,x              ; the character and its style
+        lda mk_st
+        sta mk_a,x
+        inx
+        bra tm_lp
+tm_end  stx tlen                ; the converted text for draw_text
+        lda #<MK_C
+        sta sptr
+        lda #>MK_C
+        sta sptr+1
+        smb2 tflags
+        rts
+
 ; draw_text: tlen characters (ASCII, bit 7 ignored) from sptr at (tx, ty), opaque in fgc on bgc,
-; 8x8 cells, only inside the clip; tflags bit 0 = bold, bit 1 = draw stars instead of the characters. tx is advanced past the text (up to the
+; 8x8 cells, only inside the clip; tflags bit 0 = bold, bit 1 = draw stars instead of the characters,
+; bit 2 = styles per cell in mk_a (set by mk_conv, which runs first: the server's marks take no
+; room). tx is advanced past the text (up to the
 ; clip's right edge). Plane 0 only when fplanes = 1. Leaves plane 0 mapped. Uses A, X, Y, t-registers,
-; ptr, ptr2, bc, bc1, m0, m1, rows, plane, gsh, gy, tchar, pval, pmD.
+; ptr, ptr2, bc, bc1, m0, m1, rows, plane, gsh, gy, tchar, pval, pmD, tattr.
 draw_text
+        jsr mk_conv             ; the server's marks out (sptr / tlen may change)
         lda tlen                ; no characters: nothing to do
         bne +
         rts
@@ -974,8 +1063,8 @@ dt_x8
         rts
 
 ; dt_build: the piece's n characters from sptr + tchar into BUF for this plane (pval, pmD): each
-; glyph row as bg ^ (glyph & (fg ^ bg)), bold = the row ORed with itself one pixel on. Uses A, X, Y,
-; ptr, ptr2, t0, t5.
+; glyph row as bg ^ (glyph & (fg ^ bg)), bold = the row ORed with itself one pixel on, a link's
+; bottom row set (underlined), a button's rows inverted. Uses A, X, Y, ptr, ptr2, t0, t5, tattr.
 dt_build
         lda #<BUF               ; ptr = BUF, character cell 0
         sta ptr
@@ -986,7 +1075,12 @@ dt_build
         clc
         adc dtn
         sta t5
-db_chr  txa
+db_chr  lda tflags              ; tattr = this cell's style: bold from tflags bit 0, the rest
+        and #1                  ; from mk_a when tflags bit 2 says so
+        bbr2 tflags,+
+        ora mk_a,x
++       sta tattr
+        txa
         tay
         lda (sptr),y            ; the character
         bbr1 tflags,+           ; (tflags bit 1: every character is a star)
@@ -1007,10 +1101,16 @@ db_chr  txa
         sta ptr2+1
         ldy #7                  ; the 8 rows
 db_row  lda (ptr2),y
-        bbr0 tflags,+           ; not bold: as is
+        bbr0 tattr,+            ; not bold: as is
         sta t0                  ; bold: the row ORed with itself one pixel on
         lsr
         ora t0
++       bbr1 tattr,+            ; a link: its bottom row underlined
+        cpy #7
+        bne +
+        lda #$ff
++       bbr2 tattr,+            ; a button: inverted
+        eor #$ff
 +       and pmD                 ; bg ^ (glyph & (fg ^ bg))
         eor pval
         sta (ptr),y             ; into the cell

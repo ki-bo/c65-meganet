@@ -6,7 +6,7 @@
 ; data (strings carry no CR, so the line cannot be part of a frame).
 ; -----------------------------------------------------------------------------
 
-CLIENT_BUILD = 1
+CLIENT_BUILD = 8                ; the MegaNet client release whose protocol this follows (2.6)
 
 signed  !byte 0                 ; 1 once LOGIN_RESULT said yes
 LOGIN_NEW = $01                 ; LOGIN flags bit 0: a new user
@@ -135,15 +135,15 @@ dispatch
 
 ; handler table: h_type = the frame types handled (0 ends it); h_lo / h_hi = the handlers' addresses - 1
 ; (for the RTS jump in dispatch), low and high bytes, in h_type order
-h_type  !byte $01, $02, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $1a, $1c, $1d, $1e, $1b, $23, 0
+h_type  !byte $01, $02, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $1a, $1c, $1d, $1e, $1b, $23, $3e, 0
 h_lo    !byte <(m_hello-1), <(m_login-1), <(m_winopen-1), <(m_winclose-1), <(m_gadget-1)
         !byte <(m_settext-1), <(m_setvalue-1), <(m_listrows-1), <(m_append-1), <(m_focus-1)
         !byte <(m_menu-1), <(m_alert-1), <(m_windone-1), <(m_pong-1), <(m_setflags-1)
-        !byte <(m_toast-1), <(m_notify-1), <(m_bcast-1)
+        !byte <(m_toast-1), <(m_notify-1), <(m_bcast-1), <(m_pointer-1)
 h_hi    !byte >(m_hello-1), >(m_login-1), >(m_winopen-1), >(m_winclose-1), >(m_gadget-1)
         !byte >(m_settext-1), >(m_setvalue-1), >(m_listrows-1), >(m_append-1), >(m_focus-1)
         !byte >(m_menu-1), >(m_alert-1), >(m_windone-1), >(m_pong-1), >(m_setflags-1)
-        !byte >(m_toast-1), >(m_notify-1), >(m_bcast-1)
+        !byte >(m_toast-1), >(m_notify-1), >(m_bcast-1), >(m_pointer-1)
 
 ; ---- reading a frame -------------------------------------------------------------------------
 ; rd8: A = the next byte. Keeps X. Uses Y.
@@ -305,7 +305,8 @@ cfield
         sta sptr+1
         rts
 
-; net_click: button gi of a server window: VALUE for each text box of the window, then CLICK.
+; net_click: button gi of a server window: VALUE for each text box of the window, then CLICK;
+; a GF_CLOSES button's window closes on the client at once.
 net_click
         ldx gi
         lda g_win,x
@@ -348,7 +349,16 @@ nc_val  phx
         lda #$81                ; CLICK
         jsr tx_begin
         jsr tx_wg
-        jmp tx_end
+        jsr tx_end
+        ldx gi                  ; GF_CLOSES: the window goes at once (the server's answer may
+        lda g_fl,x              ; wait behind data already on its way)
+        and #GF_CLOSES
+        beq +
+        lda g_win,x
+        sta wi
+        jsr win_close
+        jmp focus_top
++       rts
 
 ; tx_wg: append gi's window id and gadget id. Uses A, X.
 tx_wg
@@ -708,6 +718,15 @@ m_windone
         jsr pend_start          ; the quiet-moment timer starts with the first one
         jsr z_top               ; on top of the window order
         jmp focus_top
+
+; POINTER: u8 busy: the pointer's fill grey while the server works (a page loading), white again
+; after (clicks and keys still work). Uses A, Y.
+m_pointer
+        jsr rd8
+        and #1                  ; C_WHITE (1) or C_GREY (2)
+        inc
+        sta $d027
+        rts
 
 ; m_pong: PONG: nothing to do.
 m_pong

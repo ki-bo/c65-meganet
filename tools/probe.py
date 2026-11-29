@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Talk to a local MegaNet server like a client and print every frame decoded.
-Usage: probe.py [--new] NAME PASSWORD [step ...]
+Usage: [BUILD=n] probe.py [--new] NAME PASSWORD [step ...]   (BUILD: the build sent in HELLO, 1)
 steps: waitfile:PATH  burst:WIN:BOX:SEND:N  select:WIN:GID:INDEX  menu:ID  click:WIN:GID  value:WIN:GID:TEXT  select:WIN:GID:INDEX  wait:SECONDS  closed:WIN"""
 import socket, struct, sys, time
 
 S = {0x01:'HELLO',0x02:'LOGIN_RESULT',0x10:'WIN_OPEN',0x11:'WIN_CLOSE',0x12:'GADGET',0x13:'SET_TEXT',
      0x14:'SET_VALUE',0x15:'LIST_ROWS',0x16:'APPEND',0x17:'FOCUS',0x18:'MENU',0x19:'ALERT',0x1A:'WIN_DONE',
      0x1B:'NOTIFY',0x1C:'PONG',0x1D:'SET_FLAGS',0x1E:'TOAST',0x1F:'DESK_ICON',0x23:'BROADCAST',0x24:'SOUND',
-     0x38:'TICKER',0x39:'DESK_LINE',0x3A:'DESK_BADGE',0x3B:'SKIN',0x40:'UPDATE'}
+     0x38:'TICKER',0x39:'DESK_LINE',0x3A:'DESK_BADGE',0x3B:'SKIN',0x3C:'FONT',0x3D:'DESK_CLOCK',
+     0x3E:'POINTER',0x40:'UPDATE'}
 
 class R:
     def __init__(s, b): s.b, s.i = b, 0
@@ -62,7 +63,7 @@ def main():
                 t, p = buf[2], bytes(buf[3:2+n]); del buf[:2+n]
                 print('%-12s %s' % (S.get(t, '$%02X' % t), decode(t, p)))
                 if 0xFF in bytes(buf[:0]) + bytes([n & 0xFF, n >> 8, t]) + p: print('   (holds $FF)')
-    s.sendall(frame(0x80, bytes([1]) + struct.pack('<H', 5) + bytes([0]) + s8('C65 probe')))
+    s.sendall(frame(0x80, bytes([1]) + struct.pack('<H', int(__import__('os').environ.get('BUILD', '1'))) + bytes([0]) + s8('C65 probe')))
     pump(1)
     s.sendall(frame(0x89, bytes([1 if new else 0]) + s8(name) + s8(pw)))
     pump(2)

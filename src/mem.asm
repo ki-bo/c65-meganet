@@ -68,7 +68,7 @@ ty      = $22                   ; text y
 tlen    = $23                   ; text length
 fgc     = $24                   ; text colours
 bgc     = $25
-tflags  = $26                   ; bit 0 bold
+tflags  = $26                   ; bit 0 bold, bit 1 stars, bit 2 styles in mk_a (gfx.asm)
 pval    = $27                   ; plane value of the fill ($00/$FF)
 pmF     = $28                   ; text: plane value of the foreground
 pmD     = $29                   ; text: foreground XOR background
@@ -89,6 +89,7 @@ t7      = $37
 tchar   = $38                   ; text: index of the character drawn
 gsh     = $39                   ; text: shift (x & 7)
 gy      = $3a                   ; text: row
+tattr   = $3b                   ; text: the style of the cell being built (bit 0 bold, 1 link, 2 button)
 ; GUI
 gi      = $40                   ; current gadget index
 wi      = $41                   ; current window slot

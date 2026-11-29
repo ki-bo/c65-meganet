@@ -575,7 +575,7 @@ mp_no   lda #<s_np_title        ; a note: "Not on the C65"
         lda #>s_np_text
         sta sptr+1
         jmp alert_open
-nopick  !byte $13, $14, $15, $16, $19   ; File Library, Games, Art Gallery, SID Music, Internet
+nopick  !byte $13, $14, $15, $16        ; File Library, Games, Art Gallery, SID Music
 NOPICK_N = * - nopick
 s_np_title +pstr "Not on the C65"
 s_np_text  +pstr "This area needs pictures, sound or downloads, which this C65 client does not have."
@@ -911,7 +911,7 @@ menu_drag !byte 0               ; 1: the button is still down from the press tha
 NTF_X   = 456                   ; left of the debug position text, right of the titles
 ntf_ic  !byte 0, 0, 0, 0, 0, 0, 0, 0   ; the icon of each slot, 0 none
 ntf_s   !byte 1, 0              ; the one character drawn
-ntf_ch  !text 0, "!M??UI", 5, 5, 5, "N??"   ; icon -> character (the dot glyph is code 5)
+ntf_ch  !text 0, "!M??UI", G_DOT, G_DOT, G_DOT, "N??"   ; icon -> character
 
 ; ntf_clear: no icons. Uses A, X.
 ntf_clear

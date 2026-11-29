@@ -1,18 +1,19 @@
 ; -----------------------------------------------------------------------------
 ; Font: 128 glyphs indexed by ASCII code at FONT. Printable characters come from the
 ; C65's own character ROM (the lower-case set at $2D800, screen-code order), copied
-; once at start; the few ASCII characters the ROM set lacks, and the GUI symbols in
-; codes 1-7, are drawn here.
+; once at start; the few ASCII characters the ROM set lacks, the server's status dots
+; (codes 1 and 2) and the GUI symbols (codes 24-30) are drawn here. Codes 3-8 and 16 are
+; the server's text marks (links, bold, buttons): draw_text takes them out before drawing.
 ; -----------------------------------------------------------------------------
 
-; GUI symbols (ASCII control codes 1-7)
-G_CHECK = 1                     ; check mark (ticked box)
-G_CLOSE = 2                     ; close box of a window
-G_UP    = 3                     ; scroll bar arrow up
-G_DOWN  = 4                     ; scroll bar arrow down
-G_DOT   = 5                     ; round dot (radio button)
-G_LEFT  = 6                     ; arrow left
-G_RIGHT = 7                     ; arrow right
+; GUI symbols (control codes 24-30, outside the server's marks)
+G_CHECK = 24                    ; check mark (ticked box)
+G_CLOSE = 25                    ; close box of a window
+G_UP    = 26                    ; scroll bar arrow up
+G_DOWN  = 27                    ; scroll bar arrow down
+G_DOT   = 28                    ; round dot (radio button)
+G_LEFT  = 29                    ; arrow left
+G_RIGHT = 30                    ; arrow right
 
 ; font_init: build FONT. Interrupts must be off. Maps the upper blocks 4 ($8000-$9FFF)
 ; to $2C000 for the copy and unmaps everything afterwards. Uses A, X, Y, Z (Z = 0 after).
@@ -78,8 +79,9 @@ fi_copy ldy #0                  ; copy the 8 bytes of one glyph
 
 ; ASCII code -> ROM screen code (lower-case set), or $80 + own glyph number
 asciitab
-        !byte $80, $81, $82, $83, $84, $85, $86, $87     ; 0-7: blank, GUI symbols
-        !fill 24, $80                                    ; 8-31: blank
+        !byte $80, $85, $91                              ; 0 blank, 1-2 status dots
+        !fill 21, $80                                    ; 3-23: blank (3-8, 16: marks)
+        !byte $81, $82, $83, $84, $85, $86, $87, $80     ; 24-30: GUI symbols, 31 blank
         !for c, 32, 63 { !byte c }                       ; space ... ?
         !byte 0                                          ; @
         !for c, 65, 90 { !byte c }                       ; A-Z
@@ -107,3 +109,4 @@ own_glyphs
         !byte $70, $18, $18, $0e, $18, $18, $70, $00     ; 14 }
         !byte $00, $00, $76, $dc, $00, $00, $00, $00     ; 15 ~
         !byte $ff, $ff, $ff, $ff, $ff, $ff, $ff, $ff     ; 16 block
+        !byte $00, $3c, $42, $42, $42, $3c, $00, $00     ; 17 ring (away)
