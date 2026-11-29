@@ -374,17 +374,33 @@ df_blk  lda t5                  ; rows of this job = min(rows left, t3)
         bne df_blk              ; rows left: next job
         rts
 
-; dma_go: run the DMA job at dma_list and wait for it. Uses A.
+; dma_go: run the chained DMA jobs dma_pre and dma_list and wait for them. Uses A, X.
+; An XY FILL takes the barrel shift of the job before it, not its own (real C65), and the text
+; COPYs are shifted. So a 1-byte FILL with shift 0 into the first cell runs first; the real
+; FILL then follows a job with shift 0 and writes its fill byte (and overwrites that cell).
 dma_go
+        ldx #2                  ; the first job's destination: the real job's
+-       lda dl_dst,x
+        sta dp_dst,x
+        dex
+        bpl -
         lda #0                  ; DMA list in bank 0
         sta $d702
-        lda #>dma_list          ; list address high
+        lda #>dma_pre           ; list address high
         sta $d701
-        lda #<dma_list          ; list address low: starts the job
-        sta $d700               ; the CPU waits until the job is done
+        lda #<dma_pre           ; list address low: starts the jobs
+        sta $d700               ; the CPU waits until both are done
         rts                     ; done
 
-dma_list                        ; DMA job of dma_fill: one FILL
+dma_pre                         ; job 1: FILL of one byte, shift 0, chained to job 2
+        !byte $43               ; FILL, CHAIN (CMD_LO bit 6)
+        !word $0101             ; 1 column, 1 row
+        !byte 0, 0, 0           ; fill byte (any: job 2 overwrites it)
+dp_dst  !byte 0, 0, 0           ; XY pointer, bank: as job 2's
+        !byte $0c               ; destination XY
+        !byte 128               ; XY modulo for 1 column
+        !byte $48               ; location 4 ($8000), H640, shift 0
+dma_list                        ; job 2 of dma_fill: the FILL
         !byte $03               ; FILL
 dl_cnt  !word 0                 ; columns, rows
 dl_src  !byte 0, 0, 0           ; fill byte
