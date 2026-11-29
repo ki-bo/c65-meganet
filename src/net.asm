@@ -135,15 +135,15 @@ dispatch
 
 ; handler table: h_type = the frame types handled (0 ends it); h_lo / h_hi = the handlers' addresses - 1
 ; (for the RTS jump in dispatch), low and high bytes, in h_type order
-h_type  !byte $01, $02, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $1a, $1c, $1d, $1e, 0
+h_type  !byte $01, $02, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $1a, $1c, $1d, $1e, $1b, $23, 0
 h_lo    !byte <(m_hello-1), <(m_login-1), <(m_winopen-1), <(m_winclose-1), <(m_gadget-1)
         !byte <(m_settext-1), <(m_setvalue-1), <(m_listrows-1), <(m_append-1), <(m_focus-1)
         !byte <(m_menu-1), <(m_alert-1), <(m_windone-1), <(m_pong-1), <(m_setflags-1)
-        !byte <(m_toast-1)
+        !byte <(m_toast-1), <(m_notify-1), <(m_bcast-1)
 h_hi    !byte >(m_hello-1), >(m_login-1), >(m_winopen-1), >(m_winclose-1), >(m_gadget-1)
         !byte >(m_settext-1), >(m_setvalue-1), >(m_listrows-1), >(m_append-1), >(m_focus-1)
         !byte >(m_menu-1), >(m_alert-1), >(m_windone-1), >(m_pong-1), >(m_setflags-1)
-        !byte >(m_toast-1)
+        !byte >(m_toast-1), >(m_notify-1), >(m_bcast-1)
 
 ; ---- reading a frame -------------------------------------------------------------------------
 ; rd8: A = the next byte. Keeps X. Uses Y.
@@ -193,7 +193,6 @@ rd_wg
 
 ; ---- sending ---------------------------------------------------------------------------------
 tx_n    !byte 0                 ; bytes in tx_buf
-tx_buf  !fill 256, 0            ; the frame being built: u16 length, type, payload
 
 ; tx_begin: a new frame of type A. Uses A.
 tx_begin
@@ -419,6 +418,7 @@ m_login
         beq +
         lda #1                  ; signed on: the connect window goes, the menu bar comes
         sta signed
+        jsr ntf_clear           ; no notification icons yet
         jsr connect_slot
         bcc ++
         ldx wi
@@ -675,12 +675,10 @@ m_append
         ldx gi
         lda g_kind,x
         cmp #K_TEXTVIEW
-        bne +
-        jmp view_append
-+       cmp #K_EDIT
-        bne +
-        jmp edit_append
-+       rts
+        lbeq view_append
+        cmp #K_EDIT
+        lbeq edit_append
+        rts
 
 ; FOCUS: u8 win, u8 gid
 m_focus

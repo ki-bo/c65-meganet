@@ -230,18 +230,7 @@ mouse_first !byte 0             ; 0 until the first reading is taken
 ; md_tab: movement for a raw POT difference d = 0..127 (mod 128): d < 64: d >> 1; otherwise
 ; v = d | $C1 (bit 0 forced, sign bits set): $FF (d = -2, -1) no movement, else v >> 1 with
 ; the sign kept.
-md_tab
-!for d, 0, 127 {
-        !if d < 64 {
-                !byte d >> 1
-        } else {
-                !if (d | $c1) = $ff {
-                        !byte 0
-                } else {
-                        !byte ((d | $c1) >> 1) | $80
-                }
-        }
-}
+; (md_tab is built at the start by md_init, main.asm; it lies in page $80.)
 
 ; mdelta: X = 0 (x) or 1 (y). A = signed movement. The raw difference of the POT values,
 ; taken mod 128, is turned into the movement by md_tab, which gives the same steps as BASIC's
@@ -342,12 +331,9 @@ mm_y    sta mouse_y
 ; Scans the C65 matrix: columns 0-7 through CIA-A port A, column 8 through port E bit 1,
 ; rows through CIA-A port B; CAPS LOCK on port E bit 0. Joystick port 1 lines (rows) are
 ; masked out. New key presses (and auto-repeat of the last one) go into the key buffer.
-kmat    !fill 9, 0              ; 1 = pressed
-kprev   !fill 9, 0              ; the matrix of the previous scan
 kb_last !byte $ff               ; key number held for repeat, $FF none
 kb_rep  !byte 0                 ; frames until the next repeat
 kb_mods !byte 0                 ; bit 0 shift, bit 1 ctrl, bit 2 C=, bit 3 alt, bit 4 caps lock
-kbuf    !fill 16, 0             ; key buffer (ring of 16)
 kb_cand !byte $ff               ; a new key seen in one scan, waiting for the second
 kb_hold !byte 0                 ; 1: keys ignored until all are released (key_hold)
 kb_head !byte 0                 ; IRQ side

@@ -443,7 +443,6 @@ ed_i    !byte 0                 ; line index
 ed_keep !byte 0                 ; ek_wrap: characters kept on the line
 ed_c    !byte 0                 ; the key
 ed_cols !byte 0                 ; columns of the edit
-ed_tmp  !fill 64, 0             ; a line's tail
 
 ; edit_key: A = key for the focused edit gi. C = 1 if used.
 ; Printable keys insert at the caret (wrapping at the width), RETURN splits the line, DEL deletes or joins,
@@ -972,15 +971,35 @@ st_len  !word 0                 ; frame length
 ; ---- toast ------------------------------------------------------------------------------------
 ; TOAST: u8 seconds, u8 slot, str text: a box at the bottom right over everything, no input.
 toast_t   !word 0               ; frames left, 0 = none
-toast_txt !fill 64, 0           ; length-prefixed text
 
-; m_toast: server message TOAST: read seconds, slot (unused) and text; show the toast. Uses everything.
+; m_toast: server message TOAST: read seconds, slot and text; show the toast. A click on it takes it
+; down and, if the slot is not $FF, sends NOTIFY_CLICK for it. m_bcast: BROADCAST (u8 seconds,
+; str text) is shown the same way, with no slot. Uses everything.
+toast_slot !byte $ff            ; the toast's notification slot, $FF none
+m_bcast
+        jsr rd8
+        sta u0                  ; seconds
+        lda #$ff                ; no slot
+        bra mt_go
 m_toast
         jsr rd8
         sta u0                  ; seconds * 50
-        jsr rd8                 ; slot (not used)
+        jsr rd8                 ; slot
+mt_go   sta toast_slot
         jsr rd_ps               ; text to sptr
+        lda u0                  ; (taking a toast down draws: keep the seconds and the text pointer)
+        pha
+        lda sptr
+        pha
+        lda sptr+1
+        pha
         jsr toast_hide          ; a toast showing goes first
+        pla
+        sta sptr+1
+        pla
+        sta sptr
+        pla
+        sta u0
         ldy #0
         lda (sptr),y
         cmp #61
@@ -1116,3 +1135,22 @@ toast_tick
         jsr toast_paint
         jmp clip_pop
 tt_last !byte 0                 ; frame counter of the last tick
+
+; toast_click: a press inside the toast takes it down (and sends its slot's NOTIFY_CLICK).
+; C = 1 if the press was on the toast. Uses everything.
+toast_click
+        lda toast_t
+        ora toast_t+1
+        beq tc_no               ; none up
+        jsr toast_rect
+        jsr in_r
+        bcc tc_no
+        lda toast_slot
+        pha
+        jsr toast_hide          ; what it covered drawn again
+        pla
+        jsr ntf_send            ; the slot (if any)
+        sec
+        rts
+tc_no   clc
+        rts

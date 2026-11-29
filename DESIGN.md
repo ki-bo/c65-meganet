@@ -38,18 +38,30 @@ server-src/meganet/protocol.py, read as documentation).
   mouse and UART receive, `uart`, `modem`, `gui` windows and gadgets, `app` connect window, phone book, alerts
   and hooks, `store` list, drop-down and edit rows, `net` deframer, sender and server messages, `menu` menu bar,
   `widgets` drop-downs, edit areas, pop-up list and toast, `rows` drawing and scrolling of list boxes, text views
-  and edit areas with the cheap redraw, `ring` the text views' packed line rings and the RAM expansion).
+  and edit areas with the cheap redraw, `ring` the text views' packed line rings and the RAM expansion, `init`
+  the one-time set-up routines of the start-up overlay).
   `make` builds `build/meganet.prg` (BASIC line `BANK 0 : SYS 8214`), `make run` = `c65 run build/meganet.prg`.
+- Start-up overlay: the code that runs once (`entry`, the font build, the palette and sprite images, the
+  row table, the UART, the RAM probe, the mouse table build) is the first part of the program, from $2016 to
+  `init_end`. Once `ent2` runs it is dead, and its space holds the work buffers (`BUFS` to `BUFS_END` in
+  main.asm: the frame being built, ring records, string and line buffers, clip, rectangle and occlusion
+  stacks, keyboard matrix, store tables), which `ent2` clears (the stores' owner tables and the expansion
+  slot table to $FF). The build refuses a buffer set larger than the overlay. Nothing at start-up may use
+  a buffer, and nothing may call the overlay routines later. The reset vector is not set (a hardware reset
+  goes to the ROM; the overlay no longer holds the entry code).
 - Memory (bank 0): base page and stack, row table $0200, font $0800 (128 glyphs by ASCII code, copied from the
   ROM's lower-case set at $2D800 through a temporary MAP; missing ASCII glyphs and GUI symbols drawn in
   `font.asm`), LBUF $0C00, the rows gadgets' drawn state $0C80-$0DF9 and $0F06-$0FC2 (per gadget: top row high
   byte, drawn top, rows, selection, thumb, changed rows), pointer sprites $0E00 (pointers $0FF8, matrix $0800),
   debug mailbox $0F00-$0F05 (cleared at the start), receive ring $1000-$1FFF, program $2001-$7FFF (it ends at
-  $7FDE: 34 bytes free), menu labels $0400, window tables $C000 (with the windows waiting to be drawn $C060
+  $7CD9: 807 bytes free; the start of it is the start-up overlay, below), the mouse step table $0080-$00FF
+  (built at the start), menu labels $0400, window tables $C000 (with the windows waiting to be drawn $C060
   and the occlusion pieces $C068; the next list at $0E80), window titles $C100, gadget tables $C300 (63 bytes
   each, every $40), menu tables $C700 (40 bytes each), frame buffer $C800 (2 KB), gadget texts $E000
   (63 x 128). The build checks that no table runs into the next (main.asm). Bank 1: eleven 4 KB row stores, eight at $10000-$17FFF and
-  three at $1C000-$1EFFF (above plane 1, below the colour RAM): a list box 64 rows of 63 characters, a drop-down
+  three at $1C000-$1EFFF (above plane 1, below the colour RAM): a list box 64 rows of 63 characters (128 with a second store: rows 64-127 lie in the store below its own, found by
+  `st_row_ptr` / `st_mapx`; a LIST_ROWS with a total above 64 takes that store if it is free, `st_second`; freeing the
+  list frees both), a drop-down
   128 rows of 31, an edit area 32 lines of 63 (mapped at $8000 while used), a text view its packed line ring.
 - Text view lines: a packed ring per view, reached by DMA only (`ring.asm`): a table of N line offsets (3 bytes
   each) and a text area holding the lines one after the other as a length byte plus the text, wrapping at its
@@ -115,8 +127,13 @@ server-src/meganet/protocol.py, read as documentation).
   onto a new line below), RETURN splits a line, DEL at a line's start joins it to the line above if it fits,
   arrows and HOME move the caret, a click places it. Before a CLICK the client sends a TEXT for every edit area of
   the window (after the VALUEs), trailing empty lines left out.
-- TOAST: a box at the bottom right for the given seconds, over everything, no input. NOTIFY (menu-bar icons),
-  DESK_ICON / DESK_LINE / DESK_BADGE, TICKER and the picture, sound and file messages are skipped.
+- TOAST: a box at the bottom right for the given seconds, over everything (text cut to 60 characters). A press on
+  it takes it down and, if its slot is not $FF, sends NOTIFY_CLICK for the slot (an instant message's toast opens
+  the conversation). BROADCAST (seconds, text) is shown the same way, with no slot. NOTIFY puts an icon of the
+  menu bar's right part (x = 456, 12 pixels a slot, slots 0-7, left of the debug position text): page "!", mail
+  "M", person "U", messages "I", news "N", status a dot (navy available, grey away, black offline), any other
+  "?"; a press on it sends NOTIFY_CLICK for its slot; the icons are cleared at sign-on. The hint text is not
+  shown. DESK_ICON / DESK_LINE / DESK_BADGE, TICKER and the picture, sound and file messages are skipped.
 - List boxes, text views, edit areas (`rows.asm`): rows of 8 pixels from 3 pixels in, a scroll bar 11 wide: an
   arrow box at each end (held down: repeats after 25 frames every 3), the track (a press above or below the thumb:
   a page), the thumb (dragged: the top row follows the pointer). The text view word-wraps at (w - 17) / 8 columns
@@ -177,7 +194,7 @@ server-src/meganet/protocol.py, read as documentation).
   1.4 s silence, `+++`, 1.4 s, `ATH`, OK. While dialling, ESC sends CR (stops the modem) and returns to idle.
 - Protocol: the deframer runs in the main loop on bytes from the ring; frames of the handled types (HELLO,
   LOGIN_RESULT, WIN_OPEN/GADGET/WIN_DONE/WIN_CLOSE, SET_TEXT, SET_VALUE, LIST_ROWS, APPEND, FOCUS, SET_FLAGS,
-  ALERT, MENU, PONG) are collected (2 KB at most) and dispatched, all others skipped by length. After CONNECT the
+  ALERT, MENU, PONG, TOAST, NOTIFY, BROADCAST) are collected (2 KB at most) and dispatched, all others skipped by length. After CONNECT the
   client sends HELLO, then LOGIN with the connect window's name and password; on success the connect window is
   hidden and the menu bar appears; a refusal stays on the status line with the line still open (Connect signs on
   again). New User dials the same way, then sends LOGIN with flags bit 0 and an empty name and password: the
@@ -225,7 +242,7 @@ Private Messages (list, text view, New... with an edit area), Voting (two lists,
 progress bars), Bank (ledger list, Gift / Loan dialogs, How to Earn text view), Who's Online, User Search, Help
 (About is an ALERT, Getting Around a text view, Page Admin a Yes / No box), Status (a new MENU each time),
 MegaNet > System Stats (text view) and My Account (text boxes, check boxes, three drop-downs, an edit area).
-Instant messages arrive as TOAST. Limits: a list keeps 64 rows (User Search can send 100), a drop-down 128, a
+Instant messages arrive as TOAST. Limits: a list keeps 64 rows, or 128 when the store below its own is free (see Memory; User Search can send 100), a drop-down 128, a
 text view about 158 wrapped lines (thousands with the RAM expansion), an edit area 32 lines; 63 gadgets and 8
 windows at once.
 

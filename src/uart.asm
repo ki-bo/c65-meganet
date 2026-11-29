@@ -7,36 +7,6 @@
 
 UART_COUNT = 22
 
-; uart_init: CIA-B lines, the UART, the receive interrupt, an empty ring. Uses A.
-uart_init
-        lda #$7f                ; CIA-B: no interrupts
-        sta $dd0d               ; (interrupt mask: clear all sources)
-        lda #$07                ; PA: VIC bank 0 (bits 1-0 = 11), PA2 high (TXD passes), IEC released
-        sta $dd00
-        lda #$3f                ; PA bits 0-5 outputs (VIC bank, IEC, TXD gate), 6-7 inputs
-        sta $dd02
-        lda #$06                ; PB1 RTS, PB2 DTR on
-        sta $dd01               ; RTS and DTR high (on)
-        sta $dd03               ; PB1, PB2 outputs; PB4, PB6, PB7 inputs
-        lda #0
-        sta $d605               ; no UART interrupts while setting up
-        lda #<UART_COUNT        ; baud divisor, low and high byte
-        sta $d603
-        lda #>UART_COUNT
-        sta $d604
-        lda #$c0                ; transmitter and receiver on, async, 8 bits, no parity
-        sta $d602
-        lda $d600               ; nothing pending
-        lda #<RXRING            ; ring empty: head (IRQ) and tail (main) at its start
-        sta irq_rxh
-        sta rxt
-        lda #>RXRING
-        sta irq_rxh+1
-        sta rxt+1
-        lda #$40                ; interrupt on a received byte
-        sta $d605
-        rts
-
 ; uart_send: send A (waits for room and for CTS). Keeps A, X, Y.
 uart_send
         pha                     ; keep the byte

@@ -10,9 +10,8 @@
 ; 237568 bytes of text: at most 8191 lines).
 ; -----------------------------------------------------------------------------
 
-RG_SZ   = 20                    ; ring record: tb 0-2, tx 3-5, sz 6-8, mk 9-10, lo 11-12,
-                                ; hi 13-14, wp 15-17, xk 18 (expansion slot, $FF none)
-rg_tab  !fill RG_SZ * NSTORE, 0  ; one ring record per store
+; (RG_SZ, the record size, is in mem.asm: ring record: tb 0-2, tx 3-5, sz 6-8, mk 9-10, lo 11-12,
+; hi 13-14, wp 15-17, xk 18 (expansion slot, $FF none))
 cr                              ; the current ring (ring_load / ring_save)
 cr_tb   !byte 0, 0, 0           ; table base (23-bit DMA address)
 cr_tx   !byte 0, 0, 0           ; text base
@@ -25,7 +24,6 @@ cr_xk   !byte 0, 0              ; expansion slot, $FF none (second byte unused)
 cr_st   !byte $ff               ; its store
 
 rec_mb  !byte 0                 ; RAM expansion: 1 = present (1 MB), 0 = none
-xk_own  !fill 4, $ff            ; expansion slot -> store, $FF free
 
 ; ---- DMA ------------------------------------------------------------------------------------
 ; xdma: copy xd_n bytes (1-256) from xd_s to xd_d (23-bit addresses). Uses A.
@@ -42,66 +40,6 @@ xd_n    !word 0                 ; byte count
 xd_s    !byte 0, 0, 0           ; source address (23 bits)
 xd_d    !byte 0, 0, 0           ; destination address (23 bits)
         !byte 0, 0, 0           ; modulo bytes (unused)
-
-; ---- the RAM expansion ----------------------------------------------------------------------
-; rec_probe: rec_mb = 1 if a RAM expansion answers. $D0A0 written 0 reads back with bit 7
-; clear only with the controller there; then a pattern written by DMA to $400C00 must read
-; back from there and must not show up in bank 0 at $0C00 (without the RAM, $40xxxx mirrors
-; internal RAM). Uses A, X.
-rec_probe
-        lda #0                  ; rec_mb = 0 until proven
-        sta rec_mb
-        sta $d0a0               ; write 0 to the controller register, read it back
-        lda $d0a0
-        bmi pb_out              ; bit 7 set: no controller
-        ldx #3                  ; LBUF (the mirror's place) cleared, the pattern written
--       lda #0
-        sta LBUF,x
-        dex
-        bpl -
-        lda #4                  ; pattern is 4 bytes
-        sta xd_n
-        lda #0
-        sta xd_n+1
-        jsr pb_a                ; xd_d = LBUF's place at $400C00
-        lda #<pb_pat            ; source = pb_pat in bank 0
-        sta xd_s
-        lda #>pb_pat
-        sta xd_s+1
-        lda #0
-        sta xd_s+2
-        jsr xdma                ; write it to $400C00
-        jsr pb_a                ; xd_d = $400C00 again
-        ldx #2                  ; source = $400C00 (xd_d as left by pb_a)
--       lda xd_d,x
-        sta xd_s,x
-        dex
-        bpl -
-        lda #<(LBUF+4)          ; destination LBUF+4 in bank 0 (the pattern's read-back)
-        sta xd_d
-        lda #>(LBUF+4)
-        sta xd_d+1
-        lda #0
-        sta xd_d+2
-        jsr xdma                ; read it back into LBUF+4
-        ldx #3                  ; compare 4 bytes
--       lda LBUF,x              ; the mirror untouched
-        bne pb_out
-        lda LBUF+4,x            ; the pattern back
-        cmp pb_pat,x
-        bne pb_out
-        dex
-        bpl -
-        inc rec_mb              ; expansion present
-pb_out  rts                     ; return
-pb_a    lda #<LBUF              ; xd_d = $400C00
-        sta xd_d
-        lda #>LBUF
-        sta xd_d+1
-        lda #$40
-        sta xd_d+2
-        rts
-pb_pat  !byte $5a, $c6, $a5, $3c  ; test pattern
 
 ; ---- ring records -----------------------------------------------------------------------------
 ; ring_load / ring_save: store X <-> cr. Keep X. Use A, Y.

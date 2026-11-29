@@ -9,7 +9,6 @@
 ; pop-up list shares its store without owning it.
 ; -----------------------------------------------------------------------------
 
-NSTORE  = 11                    ; number of stores (4 KB each)
 LROWS   = 64                    ; list box rows kept
 DROWS   = 128                   ; drop-down rows kept
 ELINES  = 32                    ; edit area lines kept
@@ -17,8 +16,6 @@ ELINES  = 32                    ; edit area lines kept
 g_st    = $c680                 ; gadget -> store, $FF none
 g_dirty = $c6c0                 ; gadget drawn again at the main loop's next quiet moment
 
-st_owner !fill NSTORE, $ff      ; store -> gadget, $FF free
-st_count !fill NSTORE, 0        ; rows / lines held
 st_rmax  !byte 0                ; row size limit used by st_put (31 or 63)
 
 ; st_map: A = store -> its 4 KB at $8000. Keeps X, Y; Z = 0 after.
@@ -50,6 +47,16 @@ st_map
         ply                     ; restore Y, X
         plx
         rts
+
+; st_mapx: map store X, or the one below it when st_row_ptr put the row there (st_sec). Keeps X, Y;
+; Z = 0 after. Uses A.
+st_mapx
+        txa
+        ldy st_sec
+        beq +
+        dec
++       jmp st_map
+st_sec  !byte 0
 
 ; st_alloc: a store for gadget gi (g_st set, empty). Uses A, X.
 st_alloc
@@ -90,7 +97,14 @@ st_free
         bne +
         lda #$ff                ; free it
         sta st_owner,y
-        lda g_kind,x            ; a text view gives back its expansion slot
+        cpy #0                  ; a list's second store (rows 64-127, the one below) goes with it
+        beq sf_kind
+        txa
+        cmp st_owner-1,y
+        bne sf_kind
+        lda #$ff
+        sta st_owner-1,y
+sf_kind lda g_kind,x            ; a text view gives back its expansion slot
         cmp #K_TEXTVIEW
         bne +                   ; not a text view: done
         phx                     ; keep X
@@ -104,6 +118,8 @@ st_free
 st_row_ptr
         ldy st_owner,x          ; (keeps X)
         pha                     ; keep the row number
+        lda #0
+        sta st_sec              ; 1 = the row lies in the store below (a list's rows 64-127)
         lda g_kind,y            ; its kind: drop-down rows are 32 bytes, others 64
         cmp #K_DROPDOWN
         bne sr_64               ; list / edit area
@@ -125,7 +141,12 @@ st_row_ptr
         sta stp                 ; ... times 32 = low byte
         rts
 sr_64   pla                     ; list, edit area: $8000 + row * 64
-        sta t0                  ; t0 = row
+        cmp #64
+        bcc +
+        sbc #64                 ; rows 64-127 of a list: row - 64 in the store below
+        ldy #1
+        sty st_sec
++       sta t0                  ; t0 = row
         lsr                     ; row / 4
         lsr
         clc
@@ -142,8 +163,7 @@ sr_64   pla                     ; list, edit area: $8000 + row * 64
 ; st_get: store X, row/line A -> LBUF (length-prefixed). Uses A, Y.
 st_get
         jsr st_row_ptr          ; stp = row address
-        txa                     ; A = store number
-        jsr st_map              ; map the store
+        jsr st_mapx             ; map the store
         ldy #0
         lda (stp),y             ; the stored length
         cmp #80                 ; cap at 79 (LBUF holds 80)
@@ -172,8 +192,7 @@ st_put
         sta st_rmax
 +       pla                     ; back to the row number
         jsr st_row_ptr          ; stp = row address
-        txa                     ; A = store number
-        jsr st_map              ; map the store
+        jsr st_mapx             ; map the store
         ldy #0
         lda wlen                ; wlen = the piece's length
         cmp st_rmax             ; the row size of the store's kind
@@ -283,7 +302,12 @@ list_rows
         sta lr_max              ; lr_max = rows kept
         lda g_kind,x
         cmp #K_DROPDOWN         ; a drop-down keeps more
-        bne +
+        bne lr_list
+        lda #DROWS
+        sta lr_max
+        bra +
+lr_list jsr st_second           ; a list that owns a second store keeps 128 rows too
+        bcc +
         lda #DROWS
         sta lr_max
 +       lda v1                  ; total, at most lr_max
@@ -341,3 +365,28 @@ lr_done jsr rv_info             ; the top row kept in range (the total may have 
         ldx gi                  ; X = gadget
         jmp dirty2              ; redraw the gadget at the next chance and return
 lr_max  !byte 0                 ; rows kept for the gadget being filled
+
+; st_second: list gi (X = gi, Y = its store): C = 1 if it owns the store below its own, which holds its
+; rows 64-127 (st_row_ptr / st_mapx). The list takes that store when it has to keep more than 64 rows
+; (total v1:v0) and the store is free. Keeps X, Y. Uses A.
+st_second
+        cpy #$ff                ; no store
+        beq ss_no
+        cpy #0                  ; none below store 0
+        beq ss_no
+        lda st_owner-1,y        ; the store below: its owner
+        cmp gi
+        beq ss_yes              ; ours already
+        cmp #$ff
+        bne ss_no               ; somebody else's
+        lda v1                  ; free: more than 64 rows to keep?
+        bne +
+        lda v0
+        cmp #LROWS+1
+        bcc ss_no
++       lda gi
+        sta st_owner-1,y
+ss_yes  sec
+        rts
+ss_no   clc
+        rts

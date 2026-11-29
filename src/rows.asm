@@ -814,9 +814,8 @@ rc_by
 rc_row  ldx gi                  ; a row (lists only): row = top + (y - inner y - 2) / 8
         lda g_kind,x
         cmp #K_EDIT             ; an edit area?
-        bne +
-        jmp edit_click          ; its own click handling
-+       cmp #K_LISTBOX          ; list box?
+        lbeq edit_click
+        cmp #K_LISTBOX          ; list box?
         beq +
         rts                     ; other kinds: nothing
 +       lda mouse_y             ; pointer y - inner top - 2
@@ -1293,9 +1292,8 @@ rf_copy
 rf_row
         lda v3                  ; screen row
         jsr row_has             ; does it show a row?
-        bcc +
-        jmp row_draw            ; yes: draw it (band and text)
-+       jsr row_band            ; R = the row's band
+        lbcs row_draw
+        jsr row_band            ; R = the row's band
         ldx gi
         lda g_kind,x            ; a text view: only plane 0
         cmp #K_TEXTVIEW
@@ -1315,4 +1313,3 @@ rf_on   !byte 0                 ; rows with text before
 rf_nn   !byte 0                 ; and now
 rf_klo  !byte 0                 ; rows kept by the copy
 rf_khi  !byte 0                 ; last kept row + 1
-rf_need !fill 32, 0             ; one flag per screen row: 1 = draw it

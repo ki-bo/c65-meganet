@@ -139,3 +139,8 @@ dwp     = $7d                   ; word: deframer write pointer (2 bytes: $7d-$7e
 LBUF    = $0c00                 ; a line copied out of a store (length-prefixed, 128 bytes)
 FBUF    = $c800                 ; one received frame's payload, 2 KB
 FBUF_MAX = $0800
+
+; sizes the work buffers (main.asm) depend on
+NSTORE  = 11                    ; number of stores (4 KB each)
+RG_SZ   = 20                    ; ring record size (see ring.asm)
+GH_MAX  = 4                     ; ghosts kept

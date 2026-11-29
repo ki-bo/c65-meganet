@@ -36,9 +36,42 @@ bas_end !word 0
 !if * > ENTRY { !error "BASIC stub overlaps ENTRY" }
         !fill ENTRY - *, 0
 
+; ---- start-up overlay ---------------------------------------------------------------------
+; Everything that runs only once at start (the code below up to init_end, the font build, the
+; palette and sprite images, the table set-up) lies at the start of the program and is dead after
+; ent2 begins. Its space is reused as the program's work buffers (BUFS ... BUFS_END, below): ent2
+; clears them before anything uses them. The code here must not use a buffer.
+BUFS    = ENTRY
+tx_buf  = BUFS                  ; the frame being built: u16 length, type, payload (256)
+rg_tab  = tx_buf + 256          ; one ring record per store (RG_SZ * NSTORE)
+sbuf    = rg_tab + RG_SZ * NSTORE ; string building, length-prefixed (64)
+m_line  = sbuf + 64             ; length-prefixed result line, 80 characters at most (81)
+m_host  = m_line + 81           ; length-prefixed "host:port" to dial (64)
+ed_tmp  = m_host + 64           ; an edit area line's tail (64)
+toast_txt = ed_tmp + 64         ; length-prefixed toast text (64)
+r_stk   = toast_txt + 64        ; rectangle stack: 6 bytes a level, 8 levels (48)
+clip_stk = r_stk + 48           ; clip stack: 6 bytes a level, 6 levels (36)
+gh_r    = clip_stk + 36         ; ghost rectangles, 6 bytes each (GH_MAX * 6)
+oc_c    = gh_r + GH_MAX * 6     ; occlusion: the outer clip (6)
+oc_base = oc_c + 6              ; the whole rectangle
+oc_o    = oc_base + 6           ; the rectangle taken away
+oc_p    = oc_o + 6              ; a piece
+oc_e    = oc_p + 6              ; a new piece
+rf_need = oc_e + 6              ; one flag per screen row: 1 = draw it (32)
+kbuf    = rf_need + 32          ; key buffer, ring of 16
+zcol    = kbuf + 16             ; a blank character cell (the carry in of the first column) (8)
+kmat    = zcol + 8              ; keyboard matrix, 1 = pressed (9)
+kprev   = kmat + 9              ; the matrix of the previous scan (9)
+st_count = kprev + 9            ; rows / lines held per store (NSTORE)
+st_owner = st_count + NSTORE    ; store -> gadget, $FF free (NSTORE)
+xk_own  = st_owner + NSTORE     ; expansion slot -> store, $FF free (4)
+BUFS_END = xk_own + 4
+BUFS_FF  = st_owner             ; from here the buffers start as $FF (st_owner ... BUFS_END)
+MD_TAB  = $80                   ; the mouse step table lives in base page $80-$FF (md_init builds it)
+md_tab  = MD_TAB
+
 ; entry: start-up after the BASIC SYS. Sets up the machine, the screen, the sprites, the keyboard and mouse
-; port, the UART and the raster interrupt, opens the connect window, then falls into main_loop.
-; Never returns. Uses everything.
+; port, the UART and the raster interrupt, then goes on at ent2. Never returns. Uses everything.
 entry
         sei                     ; no interrupts until everything is set up
         cld
@@ -85,10 +118,6 @@ entry
         sta $fffa
         lda #>nmi_entry
         sta $fffb
-        lda #<entry             ; reset vector = the entry point
-        sta $fffc
-        lda #>entry
-        sta $fffd
         lda #<irq_entry
         sta $fffe
         lda #>irq_entry
@@ -156,7 +185,8 @@ entry
         sta $dc00               ; select the mouse port
         jsr uart_init
         jsr rec_probe           ; the RAM expansion, before any text view takes a ring
-        ; raster interrupt below the picture
+        jsr md_init             ; the mouse step table
+        ; raster interrupt below the picture (the interrupt itself starts with cli in ent2)
         lda #252
         sta $d012
         lda #$1b
@@ -165,6 +195,96 @@ entry
         sta $d01a               ; raster interrupt on
         lda #$0f
         sta $d019
+        jmp ent2
+
+; md_init: md_tab (page $80) = movement for a raw POT difference d = 0..127 (mod 128): d < 64: d >> 1;
+; otherwise v = d | $C1 (bit 0 forced, sign bits set): $FF (d = -2, -1) no movement, else v >> 1 with
+; the sign kept. Uses A, X.
+md_init
+        ldx #127
+-       txa
+        cmp #64
+        bcc +                   ; d < 64: d >> 1
+        ora #$c1
+        cmp #$ff
+        bne ++
+        lda #0                  ; no movement
+        bra md_st
+++      sec                     ; (v >> 1) | $80
+        ror
+        bra md_st
++       lsr
+md_st   sta md_tab,x
+        dex
+        bpl -
+        rts
+
+; palette: black, white, grey, navy (4-bit components)
+pal_r   !byte 0, 15, 12, 0
+pal_g   !byte 0, 15, 12, 0
+pal_b   !byte 0, 15, 12, 8
+
+; pointer: sprite 0 = the white inside, sprite 1 = the whole arrow in black
+spr_img
+        !byte %00000000,0,0
+        !byte %00000000,0,0
+        !byte %01000000,0,0
+        !byte %01100000,0,0
+        !byte %01110000,0,0
+        !byte %01111000,0,0
+        !byte %01111100,0,0
+        !byte %01100000,0,0
+        !byte %01000000,0,0
+        !fill 64 - 27, 0
+        !byte %10000000,0,0
+        !byte %11000000,0,0
+        !byte %11100000,0,0
+        !byte %11110000,0,0
+        !byte %11111000,0,0
+        !byte %11111100,0,0
+        !byte %11111110,0,0
+        !byte %11111111,0,0
+        !byte %11110000,0,0
+        !byte %11011000,0,0
+        !byte %10011000,0,0
+        !byte %00001100,0,0
+        !byte %00001100,0,0
+        !fill 64 - 39, 0
+
+; the font build and the other one-time set-up routines
+!source "src/font.asm"
+!source "src/init.asm"
+init_end
+!if init_end - ENTRY < BUFS_END - BUFS { !error "the work buffers do not fit into the start-up overlay: ", BUFS_END - BUFS, " bytes against ", init_end - ENTRY }
+
+; ent2: the permanent part of the start-up (the overlay above is dead from here): clears the work
+; buffers, then draws the first screen, opens the connect window and runs the main loop.
+ent2
+        lda #<BUFS              ; clear BUFS ... BUFS_END (sptr = pointer)
+        sta sptr
+        lda #>BUFS
+        sta sptr+1
+        lda #0
+        ldx #>(BUFS_END - BUFS) ; whole pages first
+        beq +
+-       ldy #0
+--      sta (sptr),y
+        iny
+        bne --
+        inc sptr+1
+        dex
+        bne -
++       ldy #<(BUFS_END - BUFS) ; then the rest, last byte first
+        beq +
+-       dey
+        sta (sptr),y
+        bne -
++
+        lda #$ff                ; the buffers that start as $FF
+        ldx #BUFS_END - BUFS_FF - 1
+-       sta BUFS_FF,x
+        dex
+        bpl -
         jsr redraw_all
         jsr connect_open        ; the connect window
         cli                     ; interrupts on
@@ -200,41 +320,8 @@ main_loop
         jsr flush_dirty
         bra main_loop
 
-; palette: black, white, grey, navy (4-bit components)
-pal_r   !byte 0, 15, 12, 0
-pal_g   !byte 0, 15, 12, 0
-pal_b   !byte 0, 15, 12, 8
-
-; pointer: sprite 0 = the white inside, sprite 1 = the whole arrow in black
-spr_img
-        !byte %00000000,0,0
-        !byte %00000000,0,0
-        !byte %01000000,0,0
-        !byte %01100000,0,0
-        !byte %01110000,0,0
-        !byte %01111000,0,0
-        !byte %01111100,0,0
-        !byte %01100000,0,0
-        !byte %01000000,0,0
-        !fill 64 - 27, 0
-        !byte %10000000,0,0
-        !byte %11000000,0,0
-        !byte %11100000,0,0
-        !byte %11110000,0,0
-        !byte %11111000,0,0
-        !byte %11111100,0,0
-        !byte %11111110,0,0
-        !byte %11111111,0,0
-        !byte %11110000,0,0
-        !byte %11011000,0,0
-        !byte %10011000,0,0
-        !byte %00001100,0,0
-        !byte %00001100,0,0
-        !fill 64 - 39, 0
-
 ; the other modules, in this order (the plane window must stay above the program end)
 !source "src/gfx.asm"
-!source "src/font.asm"
 !source "src/irq.asm"
 !source "src/uart.asm"
 !source "src/modem.asm"

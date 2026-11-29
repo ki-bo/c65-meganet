@@ -86,23 +86,6 @@ focus_g !byte $ff               ; gadget with the keyboard focus, $FF none
 press_g !byte $ff               ; button held down with the mouse, $FF none
 mouse_was !byte 0               ; buttons seen last time (main side)
 
-; gui_init: empty tables. Uses A, X.
-gui_init
-        ldx #WMAX-1             ; all window slots
-        lda #0
--       sta w_used,x            ; slot unused
-        dex
-        bpl -
-        sta zcount              ; empty z-list
-        ldx #GMAX-1             ; all gadget slots
-        lda #$ff
--       sta g_win,x             ; gadget slot free
-        dex
-        bpl -
-        sta focus_g             ; no focus
-        sta press_g             ; no pressed button
-        rts
-
 ; ---- tables ------------------------------------------------------------------------
 ; win_find: A = window id -> X = slot, C = 1 if found. Uses A, X.
 win_find
@@ -562,11 +545,6 @@ rr_out  jmp clip_pop            ; restore the caller's clip
 ; y1. More than OCN pieces: the whole rectangle instead (still correct, back to front).
 OCN     = 16
 oc_b    = $0e80                 ; the next list while subtracting
-oc_c    !fill 6, 0              ; the outer clip
-oc_base !fill 6, 0              ; the whole rectangle
-oc_o    !fill 6, 0              ; the rectangle taken away
-oc_p    !fill 6, 0              ; a piece
-oc_e    !fill 6, 0              ; a new piece
 oc_na   !byte 0                 ; bytes of pieces in oc_a (6 a piece)
 oc_nb   !byte 0
 oc_i    !byte 0
@@ -1478,7 +1456,10 @@ gui_mouse
 +       sta mouse_was           ; remember the new state
         cmp #0
         lbeq gm_release         ; released
-        jsr menu_mouse          ; the menu bar and an open menu take the press first
+        jsr toast_click         ; a press on the toast
+        bcc +
+        rts
++       jsr menu_mouse          ; the menu bar and an open menu take the press first
         bcc +
         rts
 +       jsr popup_outside       ; a press beside an open pop-up list closes it
@@ -1664,12 +1645,10 @@ chk_toggle
 gui_key
         sta u0                  ; keep the key
         cmp #K_TAB              ; TAB: next gadget
-        bne +
-        jmp focus_next
-+       cmp #K_BTAB             ; back-TAB: previous gadget
-        bne +
-        jmp focus_prev
-+       ldx focus_g             ; no focus: RETURN and app keys only
+        lbeq focus_next
+        cmp #K_BTAB             ; back-TAB: previous gadget
+        lbeq focus_prev
+        ldx focus_g             ; no focus: RETURN and app keys only
         cpx #$ff
         lbeq gk_nofocus
         stx gi
@@ -1772,9 +1751,8 @@ gk_own  ldx focus_g             ; keys for gadgets that handle plain keys themse
         jmp chk_toggle
 gk_press                        ; a disabled button does nothing
         jsr g_isdis
-        bcs +
-        jmp ev_click            ; click event
-+       rts
+        lbcc ev_click
+        rts
 gk_nofocus                      ; no focus or key unused: RETURN presses the default button
         lda u0
         cmp #K_RET
@@ -1972,9 +1950,8 @@ ev_click
         tax
         lda w_id,x
         cmp #$f0                ; client window?
-        bcc +
-        jmp app_click
-+       jmp net_click
+        lbcs app_click
+        jmp net_click
 ;  ev_select_u: a list row selected: u0/u1 = the row (u1 bit 7: double click)
 ev_select_u                     ; a list: u0/u1 = the row (u1 bit 7: double)
         ldx gi
@@ -1982,9 +1959,8 @@ ev_select_u                     ; a list: u0/u1 = the row (u1 bit 7: double)
         tax
         lda w_id,x
         cmp #$f0
-        bcc +
-        jmp app_select_u
-+       jmp net_select_u
+        lbcs app_select_u
+        jmp net_select_u
 ;  ev_select: a check box gi changed.
 ev_select
         ldx gi
@@ -1992,17 +1968,15 @@ ev_select
         tax
         lda w_id,x
         cmp #$f0
-        bcc +
-        jmp app_select
-+       jmp net_select
+        lbcs app_select
+        jmp net_select
 ;  ev_closed: the close box of window wi was hit.
 ev_closed
         ldx wi
         lda w_id,x
         cmp #$f0
-        bcc +
-        jmp app_closed
-+       jmp net_closed
+        lbcs app_closed
+        jmp net_closed
 
 ; ---- disabled, NEEDTEXT, focus, deferred drawing ----------------------------------------------
 GF_NEEDTEXT = $20
@@ -2164,16 +2138,13 @@ pend_start
 ; ghost_add: window wi, shown and drawn, is being reopened in place: its picture stays on the screen
 ; and its rectangle is kept in the ghost list (6 bytes: R); pend_draw erases it once the new window
 ; is drawn. With the list full the old window is erased at once. Uses everything.
-GH_MAX  = 4                     ; ghosts kept
 gh_n    !byte 0                 ; bytes in gh_r (6 a ghost)
-gh_r    !fill GH_MAX * 6, 0     ; the rectangles: rx, ry, rw, rh in the layout of R
 ghost_add
         jsr w_rect              ; R = the old window's outer rectangle
         ldx gh_n
         cpx #GH_MAX * 6         ; list full?
-        bcc +
-        jmp win_close           ; yes: erase at once (the slot is freed, win_new takes a new one)
-+       ldy #0
+        lbcs win_close
+        ldy #0
 -       lda rx,y                ; R into the list (B = 0: rx,y is absolute here, no zp,y form)
         sta gh_r,x
         inx

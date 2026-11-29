@@ -27,8 +27,6 @@ GUARD    = 70                   ; frames of silence around +++ (1.4 s PAL, 1.2 s
 
 m_state !byte M_IDLE
 m_tmr   !word 0                 ; deadline (frame count)
-m_line  !fill 81, 0             ; length-prefixed result line, 80 characters at most
-m_host  !fill 64, 0             ; length-prefixed "host:port" to dial
 
 ; tmr_set: deadline = now + A frames. Uses A.
 tmr_set

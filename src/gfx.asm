@@ -32,38 +32,6 @@ set_plane
         plx
         rts
 
-; ---- row table -------------------------------------------------------------------
-; init_rowtab: ROWTAB_L/H = address of the first byte of each of the SCR_H pixel rows. Uses A, X, Y, t0, t1.
-init_rowtab
-        lda #<PLANE             ; t1:t0 = address of the first cell row
-        sta t0
-        lda #>PLANE
-        sta t1
-        ldx #0                  ; X = pixel row
---      ldy #0                  ; the 8 rows of a cell row are consecutive bytes
--       tya                     ; row address = cell row start + row in the cell
-        clc
-        adc t0
-        sta ROWTAB_L,x          ; store the low byte
-        lda t1                  ; high byte
-        adc #0
-        sta ROWTAB_H,x          ; store the high byte
-        inx                     ; next pixel row
-        cpx #SCR_H              ; all rows done?
-        beq +
-        iny                     ; next row within the cell
-        cpy #8                  ; 8 rows of a cell done?
-        bne -
-        clc                     ; next cell row: 640 bytes on
-        lda t0
-        adc #<640
-        sta t0
-        lda t1
-        adc #>640
-        sta t1
-        bra --                  ; start the next cell row
-+       rts
-
 ; masks: lmask[s] = pixels s..7 of a byte, rmask[e] = pixels 0..e
 lmask   !byte $ff, $7f, $3f, $1f, $0f, $07, $03, $01    ; mask of the pixels from s to the right edge
 rmask   !byte $80, $c0, $e0, $f0, $f8, $fc, $fe, $ff    ; mask of the pixels from the left edge to e
@@ -127,7 +95,6 @@ clip_pop
         sta clip_y1
         jmp clip_set            ; recompute the byte columns and masks
 clip_sp  !byte 0                ; stack pointer (offset into clip_stk)
-clip_stk !fill 36, 0            ; 6 bytes a level, 6 levels
 
 ; clip_to_r: intersect the clip rectangle with R (rx, ry, rw, rh). C = 1 if empty.
 ; Uses A, X.
@@ -283,9 +250,8 @@ fill_g
         dec bc1                 ; the middle ends one column earlier
 +       lda bc1                 ; the full bytes between: DMA
         cmp bc
-        bcc +
-        jmp dma_fill            ; full bytes between: DMA fill
-+       rts                     ; no full bytes
+        lbcs dma_fill
+        rts                     ; no full bytes
 
 ; edge_col: byte column bc (A = mask) of rows gy0.. (rows), colour; edge_col_m: column A,
 ; mask t4. Both planes through the DAT port. Uses A, X, Y, t4-t7.
@@ -782,7 +748,6 @@ r_restore_keep
         sta rh
         rts
 r_sp    !byte 0                 ; stack offset
-r_stk   !fill 48, 0             ; 6 bytes a level, 8 levels
 
 ; ---- text --------------------------------------------------------------------------
 ; ---- text: a line buffer, one DMA job per block of rows ------------------------------------------
@@ -802,7 +767,6 @@ dtlob   !byte 0                 ; first byte column the visible text touches
 dtf0    !byte 0                 ; first full byte column
 dtcn    !byte 0                 ; full byte columns (the DMA's width)
 dtm     !byte 0                 ; the mask dt_edge merges under
-zcol    !fill 8, 0              ; a blank character cell (the carry in of the first column)
 
 ; draw_text: tlen characters (ASCII, bit 7 ignored) from sptr at (tx, ty), opaque in fgc on bgc,
 ; 8x8 cells, only inside the clip; tflags bit 0 = bold, bit 1 = draw stars instead of the characters. tx is advanced past the text (up to the

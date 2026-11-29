@@ -235,7 +235,8 @@ bp_t    ldx v0                  ; loop over the entries
         jsr text_ps             ; draw the label
 bp_next inc v0                  ; next entry
         bra bp_t
-bp_dd   lda menu_open           ; draw the drop-down if one is open
+bp_dd   jsr ntf_paint           ; the notification icons
+        lda menu_open           ; draw the drop-down if one is open
         bpl dd_paint
         rts
 
@@ -556,17 +557,15 @@ menu_pick
         jsr menu_close          ; close the drop-down
         pla
         cmp #ID_HANGUP
-        bne +
-        jmp modem_hangup        ; Hang up: the modem hangs up
-+       ldx #NOPICK_N-1         ; areas this client cannot show: a note instead
+        lbeq modem_hangup
+        ldx #NOPICK_N-1         ; areas this client cannot show: a note instead
 -       cmp nopick,x
         beq mp_no
         dex
         bpl -
         cmp #$f0
-        bcs +
-        jmp net_pick            ; everything else is the server's
-+       rts
+        lbcc net_pick
+        rts
 mp_no   lda #<s_np_title        ; a note: "Not on the C65"
         sta v4
         lda #>s_np_title
@@ -617,8 +616,11 @@ mm_bar  lda mouse_y             ; on the bar: another title, or the same one clo
         cmp #MENU_H
         bcs mm_shut             ; below the bar: close
         jsr title_at
-        cmp #$ff                ; no title there: close
-        beq mm_shut
+        cmp #$ff                ; no title there: an icon, then close
+        bne +
+        jsr ntf_click
+        bra mm_shut
++
         cmp menu_open
         beq mm_shut             ; the same title: close
         jsr menu_show           ; open the other title
@@ -632,16 +634,19 @@ mm_eat  sec                     ; the press is used up
 mm_closed
         lda mouse_y             ; menu closed: a press on a title opens it
         cmp #MENU_H
-        bcs +                   ; not on the bar: not ours
+        bcs mm_other            ; not on the bar: not ours
         jsr title_at
         cmp #$ff
-        beq mm_eat
-        jsr menu_show
+        bne mm_open
+        jsr ntf_click           ; no title: maybe an icon
+        bra mm_eat
+mm_open jsr menu_show
         lda #1                  ; (a release on an item picks it)
         sta menu_drag
         sec
         rts
-+       clc
+mm_other
+        clc
         rts
 
 ; menu_key: A = key. C = 1 if the menu took it.
@@ -899,4 +904,122 @@ menu_release
 +       clc
         rts
 menu_drag !byte 0               ; 1: the button is still down from the press that opened it
+; ---- notification icons -------------------------------------------------------------------
+; NOTIFY (slot 0-7, icon) puts a letter or dot on the bar from x = NTF_X, 12 pixels a slot; a press
+; on it sends NOTIFY_CLICK. Icons: 1 page "!", 2 mail "M", 5 person "U", 6 messages "I", 7 / 8 / 9
+; status dot (navy / grey / black), 10 news "N"; other icons are shown as "?".
+NTF_X   = 456                   ; left of the debug position text, right of the titles
+ntf_ic  !byte 0, 0, 0, 0, 0, 0, 0, 0   ; the icon of each slot, 0 none
+ntf_s   !byte 1, 0              ; the one character drawn
+ntf_ch  !text 0, "!M??UI", 5, 5, 5, "N??"   ; icon -> character (the dot glyph is code 5)
+
+; ntf_clear: no icons. Uses A, X.
+ntf_clear
+        ldx #7
+        lda #0
+-       sta ntf_ic,x
+        dex
+        bpl -
+        rts
+
+; m_notify: NOTIFY: u8 slot, u8 icon, str hint (not shown). Draws the bar again. Uses everything.
+m_notify
+        jsr rd8
+        pha
+        jsr rd8
+        sta u0
+        pla
+        cmp #8                  ; slots 0-7 only
+        bcs +
+        tax
+        lda u0
+        sta ntf_ic,x
+        jmp bar_draw
++       rts
+
+; ntf_paint: the icons, inside the clip. Uses everything.
+ntf_paint
+        ldx #0
+-       lda ntf_ic,x
+        beq ++
+        phx
+        tay
+        cpy #13                 ; unknown icon: "?"
+        bcc +
+        ldy #3
++       lda ntf_ch,y            ; its character
+        bne +
+        lda #'?'
++       sta ntf_s+1
+        lda #C_BLACK            ; dots by status: available navy, away grey
+        cpy #7
+        bne +
+        lda #C_NAVY
++       cpy #8
+        bne +
+        lda #C_GREY
++       sta fgc
+        lda #C_WHITE
+        sta bgc
+        plx
+        phx
+        txa                     ; x = NTF_X + slot * 12 + 2
+        asl
+        asl
+        sta u0
+        asl
+        adc u0                  ; slot * 12
+        adc #<(NTF_X + 2)
+        sta tx
+        lda #>(NTF_X + 2)
+        adc #0
+        sta tx+1
+        lda #2
+        sta ty
+        lda #<ntf_s
+        sta sptr
+        lda #>ntf_s
+        sta sptr+1
+        lda #0
+        sta tflags
+        jsr text_ps
+        plx
+++      inx
+        cpx #8
+        bcc -
+        rts
+
+; ntf_click: a press on the bar at mouse_x: NOTIFY_CLICK if it is on an icon. Uses everything.
+ntf_click
+        lda mouse_x
+        sec
+        sbc #<NTF_X
+        tax
+        lda mouse_x+1
+        sbc #>NTF_X
+        bne nc_out              ; left of the icons or beyond
+        txa
+        cmp #96                 ; 8 slots of 12 pixels
+        bcs nc_out
+        ldy #0                  ; slot = x / 12
+-       cmp #12
+        bcc +
+        sbc #12
+        iny
+        bra -
++       lda ntf_ic,y
+        beq nc_out              ; no icon there
+        tya
+        ; fall through
+; ntf_send: NOTIFY_CLICK for the slot A ($FF: none, nothing sent). Uses everything.
+ntf_send
+        cmp #$ff
+        beq nc_out
+        pha
+        lda #$8a                ; NOTIFY_CLICK
+        jsr tx_begin
+        pla
+        jsr tx_u8
+        jmp tx_end
+nc_out  rts
 menu_code_end

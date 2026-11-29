@@ -238,24 +238,20 @@ app_click
         tax
         lda w_id,x              ; its id
         cmp #WIN_ALERT
-        bne +
-        jmp alert_close         ; a click on the alert: close it
-+       ldx gi
+        lbeq alert_close
+        ldx gi
         lda g_id,x              ; which gadget?
         cmp #CG_GO
         beq ac_go
         cmp #CG_NEW
         beq ac_new
         cmp #CG_HANG
-        bne +
-        jmp modem_hangup
-+       cmp #CG_SAVE
-        bne +
-        jmp pb_save
-+       cmp #CG_DEL
-        bne +
-        jmp pb_delete
-+       rts
+        lbeq modem_hangup
+        cmp #CG_SAVE
+        lbeq pb_save
+        cmp #CG_DEL
+        lbeq pb_delete
+        rts
 ; ac_go: Connect: dial the server field (or its book slot); online and not signed on: sign
 ; on again. ac_new: New User: the same, but the LOGIN asks for the server's sign-up wizard.
 ac_new  lda #LOGIN_NEW          ; New User: LOGIN asks for the sign-up wizard
@@ -330,9 +326,8 @@ app_key
         bne ak_go
         lda ak_k
         cmp #K_ESC
-        bne +
-        jmp popup_close
-+       cmp #K_RET
+        lbeq popup_close
+        cmp #K_RET
         bne ak_go
         lda #WIN_POPUP
         jsr win_find            ; find the pop-up
@@ -353,13 +348,11 @@ ak_go   lda ak_k
         lda DBG+5
         eor #1                  ; toggle the overlay flag
         sta DBG+5
-        bne ++
-        jmp redraw_all          ; off: clean the screen
-++      rts
+        lbeq redraw_all
+        rts
 +       cmp #K_F1+6             ; F7: hang up
-        bne +
-        jmp modem_hangup
-+       cmp #K_F1+4             ; F5
+        lbeq modem_hangup
+        cmp #K_F1+4             ; F5
         bne ak_esc
         lda zcount              ; F5: the bottom window to the top
         cmp #2
@@ -735,7 +728,6 @@ s_st_signon +pstr "Signing on ..."
 s_st_signup +pstr "New user: signing up ..."
 
 ; ---- string building --------------------------------------------------------------------------
-sbuf    !fill 64, 0             ; length-prefixed
 
 ; sb_ps: append the length-prefixed string at A (low) / X (high) to sbuf. Uses A, X, Y, mptr.
 sb_ps
@@ -1097,9 +1089,8 @@ pb_pick
         lda #CG_ENAME
         jsr pk_put
         lda pk_dbl
-        bpl +
-        jmp ac_go               ; double click: connect
-+       rts
+        lbmi ac_go
+        rts
 pk_dbl  !byte 0
 ; pk_put: connect window gadget A <- LBUF from character Y on (shown again). Uses everything.
 pk_put
